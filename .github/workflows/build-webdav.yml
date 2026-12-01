@@ -43,9 +43,10 @@ jobs:
         run: npm run build:oss
 
       # 只打 portable，绕开 appx（appx 需签名）；-c.npmRebuild=false 跳过 electron-builder 的二次 rebuild
+      # 注意：PowerShell 会把不加引号的 -c.npmRebuild=false 误当成配置文件路径，必须整体加引号
       - name: Pack portable exe
         working-directory: apps/desktop
-        run: npx electron-builder --win --x64 "-c.win.target=portable" -c.npmRebuild=false -p never
+        run: npx electron-builder --win --x64 "-c.win.target=portable" "-c.npmRebuild=false" -p never
 
       - name: Verify WebDAV code is bundled
         shell: pwsh
