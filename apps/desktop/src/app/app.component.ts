@@ -27,6 +27,7 @@ import { LogoutReason } from "@bitwarden/common/auth/logout";
 import { getOptionalUserId, getUserId } from "@bitwarden/common/auth/services/account.service";
 import { PendingAuthRequestsStateService } from "@bitwarden/common/auth/services/auth-request-answering/pending-auth-requests.state";
 import { DESKTOP_SSO_CALLBACK } from "@bitwarden/common/auth/sso-login";
+import { isWebDavUser, setActiveWebDavUserId } from "@bitwarden/common/auth/webdav";
 import { BillingAccountProfileStateService } from "@bitwarden/common/billing/abstractions";
 import { PremiumCheckoutPendingService } from "@bitwarden/common/billing/abstractions/account/premium-checkout-pending.service";
 import { EventUploadService } from "@bitwarden/common/dirt/event-logs";
@@ -723,6 +724,11 @@ export class AppComponent implements OnInit, OnDestroy {
     );
 
     const userBeingLoggedOut = userId ?? activeUserId;
+
+    // WebDAV: a logged out WebDAV account must not keep serving API traffic for other accounts.
+    if (await isWebDavUser(userBeingLoggedOut)) {
+      await setActiveWebDavUserId(null);
+    }
 
     // Mark account as being cleaned up so that the updateAppMenu logic (executed on syncCompleted)
     // doesn't attempt to update a user that is being logged out as we will manually

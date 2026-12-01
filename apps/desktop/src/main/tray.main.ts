@@ -13,6 +13,14 @@ import { isDev } from "../utils";
 
 import { WindowMain } from "./window.main";
 
+// WebDAV build: the Windows tray icon is loaded from an inlined PNG buffer rather than a file path.
+// Rationale: Electron 45's Windows ICO loader (ReadICOFromPath) resolves asar-internal icon paths
+// through CopyFileOut, which fails when a portable build's app.asar.unpacked/images directory is
+// missing (e.g. a stale 7z package). PNG bytes decoded via createFromBuffer have no filesystem or
+// asar dependency, so the tray works identically in --dir and portable builds.
+const TRAY_ICON_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAEyUlEQVR4nMxXTWwbVRCe93Ztx44dJ8S4aTilrYAjXBAUcUNcUFSJcuDQIiE4cKkEBzjwU1oOFCFV/JwqIVBLe6NFQogjtBKiXJBASPy0UumhEKI0dZzY8c+u9w0z8/bFSbxObAg/T4nt3X1vvm++N29m1octByrYkaGw7xNIBqV/ZWBHB2r+2EzG7wWXCQiH50fHWrcyKhXRdRH+2lgGDD21MjLZhrNqdROGDLUZvHTo17u8VOZ1jDr7aXXWyqEUDLsZyH+IgqRSTeX5l6OwfXTx3J4r60moDeBPXrvTg9TXKpUtmaAOmu52jNiSiTggtpvL3z4Jb+hCp/PkT3MxgvDBxY/2XnWY8RYclzUa9QmVzpVMe6lFTqeDDsBYVoPvK/FFqX6eJpCgyZ0OwkrTgO8RiXY10JmJkg5qJ+jxQYfZNTk7lyuPN6+B9ssaQ6g3jX7o7ix+8NyUSvkWSOleBpiA7siG5MDT78zjV780VT6rjVEpYtJZWKhm98Jn0w2e6zspioUwQz/SaCJNIwqjCGfKvtp9W4y+Ju6gw24C2/jyR0StNBoTeYzBWMsADcb2XTAsNwxm8ohKa/LASNgFJKEhbyLaRHbebYH1UMEqyfvUyT+gUmeZlaUZS3LqyC6Y2Z2GdihqKLuGbBuDjBU7JDEgezEOXf9czPOHpgvWyBKwM5gU3ydb8O31NswvR5D2LYE47qEV2DlOPbGJ1iZjVWMo30mFOYJQZoPGSiVL7u7zd35EQ6GNPQS0Vsk26IZgxdvkw98cLKb7twSGWg4a/uPx/yaAw+oJvUlpOxs6GbjfxSAMMPF3PzOJBOTwxGfdBdYgPOQ8KbuWj6q9jtM4DEEA4zPfDIx808FZM7w1A65/CjJ0JLmGWBuxI2oIAnykMikFP/8eQBAam4yw600yNko2rFF2vG/fCNxRSkGrbeDKXCC2zDBbwBjZtIKffgvg0g8NARZJtwD3CJzTboEqyqtPTEoi4rVsg23hsAR4sNE3P65AFNlsaVxcxM9d5kuR5C1SKqTm4f0jU3DPviyVYgNvXaiIjfU2ByLA+22oEaESCpevtuCl0zdtsUGb/108SMNB92/VIxinlHz+xWk48EBBbLx8ZlHWsg221SercyqOczZXqLwLV+spez5R8OC9z6uQI2lfO3S7PAs77LUWRSoE/ui9o/D2M2XYM50WW8fP3ZQ1vJZt2NPkZCM3utUQ1oo9V6cyxHSQS7SRKzSWxBsk51ylAycJKJ/zoBPZ5H/q2V0we39eXFwhMi98uACnL67A5JgvaolF0V+LcwhrlVCQtOuKilSheNhAY8YK+fhhvPelog9nLtXg4VduwMXvV0X68YIPsyw5gX/xXR0eOXpD5vBcmwfsEUbpOVxbp1SxWw1VYksGJmSymm2QAeUWM2i9ZUScx/fn4fkDE3K83v10Cc5/U5eI4vLciWW3fTE7AlZS3duSxQSO0dJjpnz4+gWdLjzmmtKkFszTVtGlVQq8rI3hKp39iVFPAi1KfJ2RVMpN6YgJap8snJ056DD7tOXUGQe1vpFriVDXG8eST78j0z9LorTlBWrLGz1t+bYvJlYmacpguGHivYdBXkw2kpCfO/5qNrXdq9l6Ev/ey+k2jf4//3r+JwAAAP//xJI4QAAAAAZJREFUAwBkzp2OV/jqAAAAAABJRU5ErkJggg==";
+
 export class TrayMain {
   contextMenu: Menu;
 
@@ -31,7 +39,10 @@ export class TrayMain {
     private biometricService: BiometricsService,
   ) {
     if (process.platform === "win32") {
-      this.icon = path.join(__dirname, "/images/icon.ico");
+      // WebDAV build: decode the inlined PNG into a NativeImage so the tray never depends on an
+      // on-disk ico/asar-unpack path (which breaks in portable builds with a stale/missing
+      // app.asar.unpacked/images directory).
+      this.icon = nativeImage.createFromBuffer(Buffer.from(TRAY_ICON_PNG_BASE64, "base64"));
     } else if (process.platform === "darwin") {
       const nImage = nativeImage.createFromPath(path.join(__dirname, "/images/icon-template.png"));
       nImage.setTemplateImage(true);
@@ -160,7 +171,14 @@ export class TrayMain {
       return;
     }
 
-    this.tray = new Tray(this.icon);
+    try {
+      this.tray = new Tray(this.icon);
+    } catch (e) {
+      // WebDAV build: never let a tray-icon failure crash the whole main process (which would
+      // surface as an "A JavaScript error occurred in the main process" dialog on close-to-tray).
+      console.error("Failed to create tray icon, using an empty image instead", e);
+      this.tray = new Tray(nativeImage.createEmpty());
+    }
     this.tray.setToolTip(this.appName);
     this.tray.on("click", () => this.restoreFromTray());
     this.tray.on("right-click", () => this.tray.popUpContextMenu(this.contextMenu));

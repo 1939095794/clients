@@ -49,6 +49,7 @@ import { InternalPolicyService as InternalPolicyServiceAbstraction } from "@bitw
 import { DefaultOrganizationService } from "@bitwarden/common/admin-console/services/organization/default-organization.service";
 import { DefaultPolicyService } from "@bitwarden/common/admin-console/services/policy/default-policy.service";
 import { PolicyApiService } from "@bitwarden/common/admin-console/services/policy/policy-api.service";
+import { installWebDavFetchInterceptor } from "@bitwarden/common/auth/webdav";
 import { AccountService as AccountServiceAbstraction } from "@bitwarden/common/auth/abstractions/account.service";
 import { AuthRequestAnsweringService } from "@bitwarden/common/auth/abstractions/auth-request-answering/auth-request-answering.service.abstraction";
 import { AuthService as AuthServiceAbstraction } from "@bitwarden/common/auth/abstractions/auth.service";
@@ -2465,3 +2466,7 @@ export default class MainBackground {
       );
   };
 }
+
+// Route Bitwarden api traffic for WebDAV accounts to the WebDAV vault document.
+installWebDavFetchInterceptor();
+

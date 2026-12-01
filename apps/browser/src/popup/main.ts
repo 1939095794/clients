@@ -17,3 +17,11 @@ window.addEventListener(
     once: true,
   },
 );
+
+window.addEventListener(
+  "load",
+  () => void import(/* webpackChunkName: "popup/app" */ "./bootstrap"),
+  {
+    once: true,
+  },
+);

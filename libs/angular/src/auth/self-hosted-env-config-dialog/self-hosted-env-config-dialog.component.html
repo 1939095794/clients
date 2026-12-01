@@ -14,6 +14,84 @@
       <bit-hint>{{ "selfHostedBaseUrlHint" | i18n }}</bit-hint>
     </bit-form-field>
 
+    <ng-container *ngIf="webDavSupported">
+      <p bitTypography="body1" class="tw-text-muted tw-mt-3 tw-mb-2">
+        使用 WebDAV 服务器存储密码库：连接后，登录与注册都只与该服务器通信，不再访问 Bitwarden 服务器。
+      </p>
+
+      <bit-form-field>
+        <bit-label>WebDAV 服务器地址</bit-label>
+        <input
+          id="self_hosted_env_settings_form_input_webdav_server_url"
+          bitInput
+          type="text"
+          formControlName="webDavServerUrl"
+          appInputVerbatim
+          placeholder="http://127.0.0.1:19090"
+        />
+      </bit-form-field>
+
+      <bit-form-field>
+        <bit-label>WebDAV 用户名</bit-label>
+        <input
+          id="self_hosted_env_settings_form_input_webdav_username"
+          bitInput
+          type="text"
+          formControlName="webDavUsername"
+          appInputVerbatim
+        />
+      </bit-form-field>
+
+      <bit-form-field>
+        <bit-label>WebDAV 密码</bit-label>
+        <input
+          id="self_hosted_env_settings_form_input_webdav_password"
+          bitInput
+          type="password"
+          formControlName="webDavPassword"
+          appInputVerbatim
+        />
+      </bit-form-field>
+
+      <span
+        *ngIf="webDavErrorMessage"
+        class="tw-block tw-text-danger tw-mt-2"
+        aria-live="assertive"
+        role="alert"
+      >
+        <bit-icon name="bwi-error"></bit-icon> {{ webDavErrorMessage }}
+      </span>
+
+      <span
+        *ngIf="webDavConnected && !webDavErrorMessage"
+        class="tw-block tw-text-success tw-mt-2"
+      >
+        已连接到该 WebDAV 服务器。
+      </span>
+
+      <div class="tw-flex tw-gap-2 tw-mt-3">
+        <button
+          type="button"
+          bitButton
+          buttonType="primary"
+          [disabled]="webDavConnecting"
+          (click)="connectWebDav()"
+        >
+          {{ webDavConnecting ? "正在连接…" : "连接并保存" }}
+        </button>
+
+        <button
+          *ngIf="webDavConnected"
+          type="button"
+          bitButton
+          buttonType="secondary"
+          (click)="disconnectWebDav()"
+        >
+          断开
+        </button>
+      </div>
+    </ng-container>
+
     <button bitLink linkType="primary" type="button" (click)="showCustomEnv = !showCustomEnv">
       <bit-icon
         [name]="showCustomEnv ? 'bwi-angle-down' : 'bwi-angle-right'"
@@ -104,7 +182,9 @@
     </span>
   </ng-container>
   <ng-container bitDialogFooter>
-    <button type="submit" bitButton bitFormButton buttonType="primary">
+    <!-- A plain click handler (instead of type=submit) keeps the dialog closable even when the
+         hosting overlay swallows the native form submission. -->
+    <button type="button" bitButton bitFormButton buttonType="primary" (click)="submit()">
       {{ "save" | i18n }}
     </button>
 

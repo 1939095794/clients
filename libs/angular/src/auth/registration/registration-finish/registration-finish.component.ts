@@ -30,10 +30,13 @@ import {
   OrganizationInviteService,
   OpenOrgInviteUnsealError,
 } from "@bitwarden/common/auth/organization-invite";
-import { HttpStatusCode } from "@bitwarden/common/enums";
+import { getPendingWebDavConfig } from "@bitwarden/common/auth/webdav";
+import { WebDavLoginService } from "@bitwarden/common/auth/webdav/webdav-login.service";
+import { ClientType, HttpStatusCode } from "@bitwarden/common/enums";
 import { ErrorResponse } from "@bitwarden/common/models/response/error.response";
 import { I18nService } from "@bitwarden/common/platform/abstractions/i18n.service";
 import { LogService } from "@bitwarden/common/platform/abstractions/log.service";
+import { PlatformUtilsService } from "@bitwarden/common/platform/abstractions/platform-utils.service";
 import { ValidationService } from "@bitwarden/common/platform/abstractions/validation.service";
 import {
   AnonLayoutWrapperDataService,
@@ -175,6 +178,8 @@ export class RegistrationFinishComponent implements OnInit, OnDestroy {
     private premiumInterestStateService: PremiumInterestStateService,
     private deepLinkRedirectService: DeepLinkRedirectService,
     private organizationInviteService: OrganizationInviteService,
+    private webDavLoginService: WebDavLoginService,
+    private platformUtilsService: PlatformUtilsService,
   ) {}
 
   async ngOnInit() {
@@ -397,6 +402,15 @@ export class RegistrationFinishComponent implements OnInit, OnDestroy {
 
   async handlePasswordFormSubmit(passwordInputResult: PasswordInputResult) {
     this.submitting = true;
+
+    // A WebDAV server configured on the self-hosted environment screen replaces the registration
+    // endpoint: the account key material is generated locally, stored inside the vault document on
+    // that server, and the brand new account is logged in through the regular WebDAV login path.
+    if ((await getPendingWebDavConfig()) !== null) {
+      await this.createWebDavAccount(passwordInputResult.newPassword);
+      return;
+    }
+
     try {
       await this.registrationFinishService.finishRegistration(
         this.email,
@@ -465,6 +479,33 @@ export class RegistrationFinishComponent implements OnInit, OnDestroy {
       this.logService.error("Error logging in after registration: ", e.message);
       await this.router.navigate(["/login"], { queryParams: { email: this.email } });
     }
+    this.submitting = false;
+  }
+
+  /**
+   * Creates the account on the configured WebDAV server and logs into it.
+   *
+   * Mirrors {@link handlePasswordFormSubmit} minus every Bitwarden server round trip: there is no
+   * registration request, no e-mail verification and no login request.
+   */
+  private async createWebDavAccount(newPassword: string): Promise<void> {
+    try {
+      await this.webDavLoginService.registerWithPendingConfig(this.email, newPassword);
+    } catch (e) {
+      this.validationService.showError(e);
+      this.submitting = false;
+      return;
+    }
+
+    this.toastService.showToast({
+      variant: "success",
+      title: null,
+      message: this.i18nService.t("newAccountCreated2"),
+    });
+
+    const vaultRoute =
+      this.platformUtilsService.getClientType() === ClientType.Browser ? "/tabs/vault" : "/vault";
+    await this.router.navigate([vaultRoute]);
     this.submitting = false;
   }
 

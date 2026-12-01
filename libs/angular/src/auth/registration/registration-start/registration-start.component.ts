@@ -14,6 +14,8 @@ import { AccountApiService } from "@bitwarden/common/auth/abstractions/account-a
 import { RegisterSendVerificationEmailRequest } from "@bitwarden/common/auth/models/request/registration/register-send-verification-email.request";
 import { RegisterStartOpenOrgInviteRequest } from "@bitwarden/common/auth/models/request/registration/register-start-open-org-invite.request";
 import { OrganizationInviteService } from "@bitwarden/common/auth/organization-invite";
+import { getPendingWebDavConfig } from "@bitwarden/common/auth/webdav";
+import { WEB_DAV_LOCAL_VERIFICATION_TOKEN } from "@bitwarden/common/auth/webdav/webdav-login.service";
 import { RegionConfig, Region } from "@bitwarden/common/platform/abstractions/environment.service";
 import { I18nService } from "@bitwarden/common/platform/abstractions/i18n.service";
 import { PlatformUtilsService } from "@bitwarden/common/platform/abstractions/platform-utils.service";
@@ -177,6 +179,16 @@ export class RegistrationStartComponent implements OnInit, OnDestroy {
 
     const emailValue = this.email.value;
     if (emailValue && !(await this.openOrgInviteDomainAllowed(emailValue))) {
+      return;
+    }
+
+    // When a WebDAV server is configured on the self-hosted environment screen there is no
+    // Bitwarden verification e-mail to send: the account is created locally on the next screen and
+    // its key material is written into the WebDAV vault document. Skip the server round trip.
+    if ((await getPendingWebDavConfig()) !== null) {
+      await this.router.navigate(["/finish-signup"], {
+        queryParams: { token: WEB_DAV_LOCAL_VERIFICATION_TOKEN, email: this.email.value },
+      });
       return;
     }
 

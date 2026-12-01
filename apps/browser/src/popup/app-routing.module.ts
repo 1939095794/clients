@@ -62,6 +62,7 @@ import { AuthExtensionRoute } from "../auth/popup/constants/auth-extension-route
 import { fido2AuthGuard } from "../auth/popup/guards/fido2-auth.guard";
 import { platformPopoutGuard } from "../auth/popup/guards/platform-popout.guard";
 import { AccountSecurityComponent } from "../auth/popup/settings/account-security.component";
+import { WebDavLoginComponent } from "../auth/popup/webdav/webdav-login.component";
 import { ChangePasswordPageComponent } from "../auth/popup/settings/change-password-page.component";
 import { ExtensionDeviceManagementComponent } from "../auth/popup/settings/extension-device-management.component";
 import { AutofillToolsComponent } from "../autofill/popup/autofill-tools/autofill-tools.component";
@@ -566,6 +567,19 @@ const routes: Routes = [
             outlet: "environment-selector",
           },
         ],
+      },
+      {
+        path: "webdav-login",
+        canActivate: [unauthGuardFn(unauthRouteOverrides)],
+        data: {
+          pageTitle: "WebDAV",
+          elevation: 1,
+          hidePageIcon: false,
+          contentVerticalPadding: "compact",
+          footerVerticalPadding: "compact",
+          heroTextAlignment: "left",
+        } satisfies RouteDataProperties & ExtensionAnonLayoutWrapperData,
+        children: [{ path: "", component: WebDavLoginComponent }],
       },
       {
         path: AuthRoute.LoginWithPasskey,

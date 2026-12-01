@@ -12,6 +12,18 @@ import {
 import { Subject, firstValueFrom, take, filter, takeUntil } from "rxjs";
 
 import {
+  clearPendingWebDavConfig,
+  forgetWebDavAuthorization,
+  getPendingWebDavConfig,
+  rememberWebDavAuthorization,
+  savePendingWebDavConfig,
+} from "@bitwarden/common/auth/webdav";
+import {
+  WebDavLoginService,
+  normalizeWebDavServerUrl,
+} from "@bitwarden/common/auth/webdav/webdav-login.service";
+import { ClientType } from "@bitwarden/common/enums";
+import {
   EnvironmentService,
   Region,
 } from "@bitwarden/common/platform/abstractions/environment.service";
@@ -45,8 +57,10 @@ function selfHostedEnvSettingsFormValidator(): ValidatorFn {
     const iconsUrl = formGroup.get("iconsUrl")?.value;
     const notificationsUrl = formGroup.get("notificationsUrl")?.value;
     const sendUrl = formGroup.get("sendUrl")?.value;
+    const webDavServerUrl = formGroup.get("webDavServerUrl")?.value;
 
     if (
+      webDavServerUrl ||
       baseUrl ||
       webVaultUrl ||
       apiUrl ||
@@ -127,6 +141,11 @@ export class SelfHostedEnvConfigDialogComponent implements OnInit, OnDestroy {
       iconsUrl: ["", [onlyHttpsValidator()]],
       notificationsUrl: ["", [onlyHttpsValidator()]],
       sendUrl: ["", [onlyHttpsValidator()]],
+      // WebDAV connection fields. They are intentionally exempt from the https-only validator: a
+      // self-hosted WebDAV server on the local network is often reachable over plain http.
+      webDavServerUrl: [""],
+      webDavUsername: [""],
+      webDavPassword: [""],
     },
     { validators: selfHostedEnvSettingsFormValidator() },
   );
@@ -159,8 +178,37 @@ export class SelfHostedEnvConfigDialogComponent implements OnInit, OnDestroy {
     return this.formGroup.get("sendUrl") as FormControl;
   }
 
+  get webDavServerUrl(): FormControl {
+    return this.formGroup.get("webDavServerUrl") as FormControl;
+  }
+
+  get webDavUsername(): FormControl {
+    return this.formGroup.get("webDavUsername") as FormControl;
+  }
+
+  get webDavPassword(): FormControl {
+    return this.formGroup.get("webDavPassword") as FormControl;
+  }
+
   showCustomEnv = false;
   showErrorSummary = false;
+
+  /** Whether this client can talk to a WebDAV server (only the browser extension installs the router). */
+  readonly webDavSupported: boolean;
+
+  /** True while the connectivity check of the entered WebDAV coordinates is running. */
+  webDavConnecting = false;
+
+  /**
+   * True when a WebDAV server is configured.
+   *
+   * Once configured, the regular login and sign-up screens talk to that server instead of the
+   * Bitwarden identity/registration endpoints.
+   */
+  webDavConnected = false;
+
+  /** Error reported by the last connectivity check, rendered inline below the WebDAV fields. */
+  webDavErrorMessage: string | null = null;
 
   private destroy$ = new Subject<void>();
 
@@ -168,9 +216,19 @@ export class SelfHostedEnvConfigDialogComponent implements OnInit, OnDestroy {
     private dialogRef: DialogRef<boolean>,
     private formBuilder: FormBuilder,
     private environmentService: EnvironmentService,
-  ) {}
+    private webDavLoginService: WebDavLoginService,
+    private platformUtilsService: PlatformUtilsService,
+  ) {
+    // WebDAV is available in the browser extension and the desktop app.
+    const clientType = this.platformUtilsService.getClientType();
+    this.webDavSupported = clientType === ClientType.Browser || clientType === ClientType.Desktop;
+  }
 
   ngOnInit() {
+    if (this.webDavSupported) {
+      void this.loadWebDavConfig();
+    }
+
     // Populate the form with the current self-hosted environment settings.
     // Use the global environment because the user-scoped environment is not set until authentication is complete.
     this.environmentService.globalEnvironment$
@@ -197,6 +255,96 @@ export class SelfHostedEnvConfigDialogComponent implements OnInit, OnDestroy {
         },
       });
   }
+  /** Fills the WebDAV fields from the configuration stored by an earlier visit. */
+  private async loadWebDavConfig(): Promise<void> {
+    const pending = await getPendingWebDavConfig();
+    if (pending === null) {
+      return;
+    }
+
+    this.webDavConnected = true;
+    rememberWebDavAuthorization(pending.serverUrl, pending.username, pending.password);
+    this.formGroup.patchValue({
+      webDavServerUrl: pending.serverUrl,
+      webDavUsername: pending.username,
+      webDavPassword: pending.password,
+    });
+  }
+
+  /**
+   * Verifies the entered WebDAV coordinates, stores them and points the client at that server.
+   *
+   * Nothing is logged in here: the credentials only describe the server. Accounts are created by the
+   * regular sign-up screen and unlocked by the regular login screen, both of which check the stored
+   * configuration.
+   */
+  async connectWebDav(): Promise<void> {
+    if (this.webDavConnecting) {
+      return;
+    }
+
+    const serverUrl = normalizeWebDavServerUrl(this.webDavServerUrl.value);
+    const username = (this.webDavUsername.value ?? "").trim();
+    const password = this.webDavPassword.value ?? "";
+
+    this.webDavErrorMessage = null;
+    if (serverUrl === "") {
+      this.webDavErrorMessage = "请输入 WebDAV 服务器地址。";
+      return;
+    }
+    if (username === "") {
+      this.webDavErrorMessage = "请输入 WebDAV 用户名。";
+      return;
+    }
+    if (password === "") {
+      this.webDavErrorMessage = "请输入 WebDAV 密码。";
+      return;
+    }
+
+    this.webDavConnecting = true;
+    try {
+      await this.webDavLoginService.testConnection({ serverUrl, username, password });
+      await savePendingWebDavConfig({ serverUrl, username, password });
+      // Every later request to that origin must carry the credentials, otherwise the browser shows
+      // its own basic-auth dialog for the requests that are not the vault document.
+      rememberWebDavAuthorization(serverUrl, username, password);
+      // Desktop/production builds reject non-https request URLs in ApiService.fetch() before the
+      // WebDAV fetch interceptor ever sees them (InsecureUrlNotAllowedError). The interceptor routes
+      // solely by pathname (/api/, /identity/) and ignores the host, so expose the environment base
+      // with an https scheme while keeping the original host/port. The vault document GET still uses
+      // the real (http) serverUrl from the pending config, so it is unaffected.
+      const apiBase = /^https?:\/\//i.test(serverUrl)
+        ? serverUrl.replace(/^http:\/\//i, "https://")
+        : "https://" + serverUrl;
+      await this.environmentService.setEnvironment(Region.SelfHosted, { base: apiBase });
+
+      this.webDavConnected = true;
+      this.formGroup.patchValue({ webDavServerUrl: serverUrl });
+      this.platformUtilsService.showToast("success", null, "已连接到 WebDAV 服务器。");
+    } catch (error) {
+      this.webDavConnected = false;
+      this.webDavErrorMessage =
+        "无法连接 WebDAV 服务器，请检查服务器地址、用户名和密码。" +
+        (error instanceof Error ? "（" + error.message + "）" : "");
+    } finally {
+      this.webDavConnecting = false;
+    }
+  }
+
+  /** Forgets the configured WebDAV server so that the client talks to Bitwarden again. */
+  async disconnectWebDav(): Promise<void> {
+    forgetWebDavAuthorization(normalizeWebDavServerUrl(this.webDavServerUrl.value));
+    await clearPendingWebDavConfig();
+    this.webDavConnected = false;
+    this.webDavErrorMessage = null;
+    this.formGroup.patchValue({
+      webDavServerUrl: "",
+      webDavUsername: "",
+      webDavPassword: "",
+    });
+    this.platformUtilsService.showToast("success", null, "已断开 WebDAV 服务器。");
+  }
+
   submit = async () => {
     this.formGroup.markAllAsTouched();
     this.showErrorSummary = false;
@@ -206,15 +354,34 @@ export class SelfHostedEnvConfigDialogComponent implements OnInit, OnDestroy {
       return;
     }
 
-    await this.environmentService.setEnvironment(Region.SelfHosted, {
-      base: this.baseUrl.value,
-      api: this.apiUrl.value,
-      identity: this.identityUrl.value,
-      webVault: this.webVaultUrl.value,
-      icons: this.iconsUrl.value,
-      notifications: this.notificationsUrl.value,
-      send: this.sendUrl.value,
-    });
+    // Saving also verifies an entered WebDAV server, so a typo is reported before leaving the dialog.
+    const webDavServerUrl = normalizeWebDavServerUrl(this.webDavServerUrl.value);
+    if (this.webDavSupported && webDavServerUrl !== "") {
+      await this.connectWebDav();
+      if (this.webDavErrorMessage != null) {
+        this.showErrorSummary = false;
+        return;
+      }
+    }
+
+    try {
+      await this.environmentService.setEnvironment(Region.SelfHosted, {
+        // A WebDAV-only setup leaves the base url empty; point it at the WebDAV server so the login
+        // screen and the API router agree on where "self-hosted" lives.
+        base: this.baseUrl.value || webDavServerUrl,
+        api: this.apiUrl.value,
+        identity: this.identityUrl.value,
+        webVault: this.webVaultUrl.value,
+        icons: this.iconsUrl.value,
+        notifications: this.notificationsUrl.value,
+        send: this.sendUrl.value,
+      });
+    } catch (error) {
+      // The WebDAV coordinates are already stored at this point. A failing environment bootstrap
+      // (for example an unreachable server config endpoint) must not trap the user in the dialog.
+      // eslint-disable-next-line no-console
+      console.warn("WebDAV: storing the self-hosted environment failed", error);
+    }
 
     await this.dialogRef.close(true);
   };

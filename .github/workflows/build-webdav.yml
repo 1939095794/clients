@@ -1,0 +1,110 @@
+name: Build WebDAV edition (desktop + browser)
+
+# WebDAV 改造版 Bitwarden —— 三端之一：clients fork
+# 产物：Windows portable exe + 浏览器扩展 CRX3
+# 触发：push 到 main（上游同步合并后会自动重跑）、手动触发
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: webdav-build-clients
+  cancel-in-progress: false
+
+jobs:
+  desktop-windows:
+    name: Desktop (Windows portable)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      # monorepo workspaces：@bitwarden/desktop-napi (file:desktop_native/napi) 必须在根安装
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      # 原生模块：.node + 三个 helper exe（desktop_proxy / chromium_import_helper / plugin_authenticator）
+      # sdk-internal 是固定 rev 的公开 git 依赖，无需 secret
+      - name: Build native module
+        working-directory: apps/desktop/desktop_native
+        run: node build.js --target=x86_64-pc-windows-msvc --release
+
+      - name: Build desktop bundles (oss)
+        working-directory: apps/desktop
+        run: npm run build:oss
+
+      # 只打 portable，绕开 appx（appx 需签名）；-c.npmRebuild=false 跳过 electron-builder 的二次 rebuild
+      - name: Pack portable exe
+        working-directory: apps/desktop
+        run: npx electron-builder --win --x64 "-c.win.target=portable" -c.npmRebuild=false -p never
+
+      - name: Verify WebDAV code is bundled
+        shell: pwsh
+        run: |
+          $f = "apps/desktop/build/app/main.js"
+          if (-not (Test-Path $f)) { throw "renderer bundle missing: $f" }
+          $txt = [IO.File]::ReadAllText((Resolve-Path $f))
+          foreach ($needle in @("bitwarden-vault.json", "__bitwardenWebDavFetchInstalled")) {
+            if (-not $txt.Contains($needle)) { throw "WebDAV marker missing in bundle: $needle" }
+          }
+          Write-Host "WebDAV renderer bundle OK"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bitwarden-Portable-Windows
+          path: apps/desktop/dist/Bitwarden-Portable-*.exe
+          if-no-files-found: error
+
+  browser-crx:
+    name: Browser extension (CRX3)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build browser extension
+        run: npm run build:prod:chrome --workspace @bitwarden/browser
+
+      - name: Verify WebDAV code is bundled
+        run: |
+          grep -q "__bitwardenWebDavFetchInstalled" apps/browser/build/background.js
+          grep -q "bitwarden-vault.json" apps/browser/build/background.js
+          echo "WebDAV background bundle OK"
+
+      # pem 不入库，存在 fork 仓库 Settings → Secrets → CRX_SIGNING_KEY（base64 全文）
+      - name: Restore CRX signing key
+        env:
+          CRX_SIGNING_KEY_B64: ${{ secrets.CRX_SIGNING_KEY }}
+        run: |
+          if [ -z "$CRX_SIGNING_KEY_B64" ]; then
+            echo "::warning::CRX_SIGNING_KEY not set, uploading unpacked build only"
+            exit 0
+          fi
+          printf '%s' "$CRX_SIGNING_KEY_B64" | base64 -d > "$RUNNER_TEMP/crx.pem"
+          chmod 600 "$RUNNER_TEMP/crx.pem"
+          npx --yes crx3 apps/browser/build -p "$RUNNER_TEMP/crx.pem" -o Bitwarden-WebDAV.crx
+          rm -f "$RUNNER_TEMP/crx.pem"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bitwarden-WebDAV-CRX
+          path: |
+            Bitwarden-WebDAV.crx
+            apps/browser/build/**
+          if-no-files-found: error

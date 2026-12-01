@@ -1,0 +1,64 @@
+name: Sync upstream Bitwarden
+
+# 每日从官方仓库合并上游更新到 fork 的 main。
+# 无冲突：自动 push；有冲突：中止合并并提 issue 通知人工处理。
+# 合并成功后 push 会触发 build workflow 自动重新编译。
+# 每个 fork 需设置 repository variable: UPSTREAM_REPO
+#   clients -> https://github.com/bitwarden/clients.git
+#   android -> https://github.com/bitwarden/android.git
+
+on:
+  schedule:
+    - cron: '0 3 * * *'   # 每天 03:00 UTC（北京时间 11:00）
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Fetch upstream
+        env:
+          UPSTREAM_REPO: ${{ vars.UPSTREAM_REPO }}
+        run: |
+          if [ -z "$UPSTREAM_REPO" ]; then
+            echo "::error::Repository variable UPSTREAM_REPO is not set"
+            exit 1
+          fi
+          git remote add upstream "$UPSTREAM_REPO"
+          git fetch upstream main
+
+      - name: Merge and push
+        id: merge
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git merge --no-edit upstream/main; then
+            git push origin main
+            echo "merged=true" >> "$GITHUB_OUTPUT"
+          else
+            git merge --abort || true
+            echo "conflict=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open conflict issue
+        if: steps.merge.outputs.conflict == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh issue create \
+            --title "Upstream sync conflict ($(date -u +%Y-%m-%d))" \
+            --body "Daily sync of upstream/main failed with conflicts. Please resolve manually, then re-run this workflow."

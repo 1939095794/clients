@@ -13,6 +13,7 @@ import { FormBuilder, FormControl, ReactiveFormsModule, Validators } from "@angu
 import { ActivatedRoute, Params, Router, RouterModule } from "@angular/router";
 import { firstValueFrom, Subject, take, takeUntil, skip, combineLatest, startWith } from "rxjs";
 
+import { SelfHostedEnvConfigDialogComponent } from "@bitwarden/angular/auth/self-hosted-env-config-dialog";
 import { JslibModule } from "@bitwarden/angular/jslib.module";
 import { LockIcon, VaultIcon, WaveIcon } from "@bitwarden/assets/svg";
 import {
@@ -28,6 +29,8 @@ import { SsoLoginServiceAbstraction } from "@bitwarden/common/auth/abstractions/
 import { AuthResult } from "@bitwarden/common/auth/models/domain/auth-result";
 import { OrganizationInviteService } from "@bitwarden/common/auth/organization-invite";
 import { PasswordPreloginService } from "@bitwarden/common/auth/password-prelogin";
+import { getPendingWebDavConfig } from "@bitwarden/common/auth/webdav";
+import { WebDavLoginService } from "@bitwarden/common/auth/webdav/webdav-login.service";
 import { ClientType, HttpStatusCode } from "@bitwarden/common/enums";
 import { ErrorResponse } from "@bitwarden/common/models/response/error.response";
 import { AppIdService } from "@bitwarden/common/platform/abstractions/app-id.service";
@@ -48,6 +51,7 @@ import {
   AsyncActionsModule,
   ButtonModule,
   CheckboxModule,
+  DialogService,
   FormFieldModule,
   IconButtonModule,
   IconModule,
@@ -123,12 +127,20 @@ export class LoginComponent implements OnInit, OnDestroy {
   // Desktop properties
   deferFocus: boolean | null = null;
 
+  /**
+   * True when a WebDAV server is configured on the self-hosted environment screen.
+   *
+   * In that mode the login form talks to WebDAV instead of the Bitwarden identity endpoint.
+   */
+  protected webDavPendingConfigActive = false;
+
   constructor(
     private activatedRoute: ActivatedRoute,
     private anonLayoutWrapperDataService: AnonLayoutWrapperDataService,
     private appIdService: AppIdService,
     private broadcasterService: BroadcasterService,
     private destroyRef: DestroyRef,
+    private dialogService: DialogService,
     private devicesApiService: DevicesApiServiceAbstraction,
     private formBuilder: FormBuilder,
     private i18nService: I18nService,
@@ -149,6 +161,7 @@ export class LoginComponent implements OnInit, OnDestroy {
     private environmentService: EnvironmentService,
     private passwordPreloginService: PasswordPreloginService,
     private organizationInviteService: OrganizationInviteService,
+    private webDavLoginService: WebDavLoginService,
   ) {
     this.clientType = this.platformUtilsService.getClientType();
   }
@@ -163,6 +176,11 @@ export class LoginComponent implements OnInit, OnDestroy {
       return;
     }
 
+    // A WebDAV server connected on the self-hosted environment screen replaces the Bitwarden
+    // identity endpoint for this client: the e-mail entered here is the key derivation salt and the
+    // master password unwraps the user key stored in the vault document on that server.
+    this.webDavPendingConfigActive = (await getPendingWebDavConfig()) !== null;
+
     if (this.clientType === ClientType.Desktop) {
       await this.desktopOnInit();
     }
@@ -175,6 +193,18 @@ export class LoginComponent implements OnInit, OnDestroy {
     // TODO: consider replacing with a `pageTitle` route resolver so the correct title
     // renders on first paint instead of flashing the default first.
     await this.applyOpenOrgInviteTitleOverride();
+  }
+
+  /**
+   * Opens the self-hosted environment dialog so a WebDAV server can be connected from the same
+   * screen that holds the server URLs. The dialog stores the pending WebDAV configuration, which
+   * makes the master password step of this login screen go through that server.
+   */
+  protected async openSelfHostedEnvDialog(): Promise<void> {
+    const saved = await SelfHostedEnvConfigDialogComponent.open(this.dialogService);
+    if (saved) {
+      this.webDavPendingConfigActive = (await getPendingWebDavConfig()) !== null;
+    }
   }
 
   ngOnDestroy(): void {
@@ -343,6 +373,15 @@ export class LoginComponent implements OnInit, OnDestroy {
       return;
     }
 
+    // Read the pending config again at submit time. The dialog may have been opened from the
+    // self-hosted environment settings screen (which does not refresh our cached flag), so relying
+    // on webDavPendingConfigActive alone would send a WebDAV account down the regular Bitwarden
+    // prelogin/token path and fail. This mirrors the live check in continue().
+    if (this.webDavPendingConfigActive || (await getPendingWebDavConfig()) != null) {
+      await this.submitWebDavLogin(email, masterPassword);
+      return;
+    }
+
     // Try to retrieve any org policies from an org invite now so we can send it to the
     // login strategies. Since it is optional and we only want to be doing this on the
     // web we will only send in content in the right context.
@@ -378,6 +417,30 @@ export class LoginComponent implements OnInit, OnDestroy {
       await this.handleSubmitError(error);
     }
   };
+
+  /**
+   * Logs in against the WebDAV server configured on the self-hosted environment screen.
+   *
+   * No Bitwarden endpoint is contacted: the account key material is read from the vault document and
+   * unwrapped with the master password, and the local account state is initialized the same way the
+   * regular login strategies do it.
+   */
+  private async submitWebDavLogin(email: string, masterPassword: string): Promise<void> {
+    try {
+      await this.webDavLoginService.loginWithPendingConfig(email, masterPassword);
+    } catch (error) {
+      this.logService.error(error);
+      const message = error instanceof Error ? error.message : String(error);
+      this.formGroup.controls.masterPassword.setErrors({ error: { message } });
+      return;
+    }
+
+    if (this.clientType === ClientType.Browser) {
+      await this.router.navigate(["/tabs/vault"]);
+    } else {
+      await this.router.navigate(["vault"]);
+    }
+  }
 
   /**
    * Handles the error from the submit function.
@@ -592,9 +655,10 @@ export class LoginComponent implements OnInit, OnDestroy {
         });
       }
 
-      // Check to see if the device is known so we can show the Login with Device option
+      // Check to see if the device is known so we can show the Login with Device option.
+      // WebDAV accounts have no Bitwarden device registry to ask.
       const email = this.emailFormControl.value;
-      if (email) {
+      if (email && !this.webDavPendingConfigActive) {
         await this.getKnownDevice(email);
       }
     }
@@ -632,6 +696,18 @@ export class LoginComponent implements OnInit, OnDestroy {
     }
 
     const email = this.emailFormControl.value;
+
+    // A WebDAV-backed account has no Bitwarden organization invite or identity endpoint to consult,
+    // so the regular pre-login checks are skipped and the flow moves straight to the master password.
+    // The stored configuration is read again here because it can be written while this screen is open.
+    if (this.webDavPendingConfigActive || (await getPendingWebDavConfig()) != null) {
+      // Synchronize the cached flag so submit() and the prelogin prefetch take the WebDAV path too
+      // (the dialog may have been opened without a page reload).
+      this.webDavPendingConfigActive = true;
+      await this.toggleLoginUiState(LoginUiState.MASTER_PASSWORD_ENTRY, mpEntryLayoutOverride);
+      return;
+    }
+
     if (email && !(await this.openOrgInviteDomainAllowed(email))) {
       return;
     }
@@ -828,6 +904,12 @@ export class LoginComponent implements OnInit, OnDestroy {
    * as it will wait for the prelogin data to be available before proceeding.
    */
   private prefetchPasswordPreloginData() {
+    // WebDAV accounts never talk to the Bitwarden prelogin endpoint, so there is nothing to fetch.
+    // Requesting it would hit the real server and stall the master password screen.
+    if (this.webDavPendingConfigActive) {
+      return;
+    }
+
     const email = this.formGroup.value.email;
     if (email) {
       // Don't await this call as we don't want to delay the UI transition to the master password entry

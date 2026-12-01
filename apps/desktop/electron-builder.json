@@ -23,6 +23,7 @@
     "!node_modules/@bitwarden/desktop-napi/build.rs",
     "!node_modules/@bitwarden/desktop-napi/package.json"
   ],
+  "asarUnpack": ["images/*.ico", "images/*.png"],
   "electronVersion": "45.4.1",
   "generateUpdatesFilesForAllChannels": true,
   "publish": {

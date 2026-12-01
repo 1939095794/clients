@@ -79,6 +79,18 @@
         <bit-icon name="bwi-provider" class="tw-mr-1"></bit-icon>
         {{ "useSingleSignOn" | i18n }}
       </button>
+
+      <!-- Button to Login with WebDAV -->
+      <button
+        type="button"
+        bitButton
+        block
+        buttonType="secondary"
+        data-testid="login-webdav-button"
+        (click)="openSelfHostedEnvDialog()"
+      >
+        WebDAV
+      </button>
     </div>
   </div>
 

@@ -4,6 +4,7 @@ import {
   LogoutService,
   NewActiveUser,
 } from "@bitwarden/common/auth/logout";
+import { isWebDavUser, setActiveWebDavUserId } from "@bitwarden/common/auth/webdav";
 import { MessagingService } from "@bitwarden/common/platform/abstractions/messaging.service";
 import { SdkService } from "@bitwarden/common/platform/abstractions/sdk/sdk.service";
 import { UserId } from "@bitwarden/common/types/guid";
@@ -26,6 +27,11 @@ export class ExtensionLogoutService extends DefaultLogoutService implements Logo
     logoutReason: LogoutReason,
   ): Promise<NewActiveUser | undefined> {
     this.logService.info("Logging out user %s for reason: %s", userId, logoutReason);
+
+    // A logged out WebDAV account must not keep serving api traffic for the remaining accounts.
+    if (await isWebDavUser(userId)) {
+      await setActiveWebDavUserId(null);
+    }
     // logout can result in an account switch to the next up user
     const accountSwitchFinishPromise =
       this.accountSwitcherService.listenForSwitchAccountFinish(null);

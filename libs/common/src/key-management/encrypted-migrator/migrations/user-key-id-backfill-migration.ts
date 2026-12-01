@@ -3,6 +3,7 @@ import { firstValueFrom } from "rxjs";
 import { LogService } from "@bitwarden/logging";
 import { isKeyIdBackfillError } from "@bitwarden/sdk-internal";
 
+import { getWebDavAccount } from "../../../auth/webdav/webdav-storage";
 import { assertNonNullish } from "../../../auth/utils";
 import { SdkService } from "../../../platform/abstractions/sdk/sdk.service";
 import {
@@ -70,6 +71,13 @@ export class UserKeyIdBackfillMigration implements EncryptedMigration {
 
   async needsMigration(userId: UserId): Promise<MigrationRequirement> {
     assertNonNullish(userId, "userId");
+
+    // WebDAV accounts never have a server that could hold a user key id, and the key material is
+    // stored inside the WebDAV document instead. Running the backfill would only repeat a POST
+    // after every sync, so it is skipped entirely for these accounts.
+    if ((await getWebDavAccount(userId)) != null) {
+      return "noMigrationNeeded";
+    }
 
     try {
       // Checked before anything else: the sync below re-triggers the scheduler, so a failing

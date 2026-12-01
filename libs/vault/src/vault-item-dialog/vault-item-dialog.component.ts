@@ -2,6 +2,7 @@
 // @ts-strict-ignore
 import { CommonModule, NgComponentOutlet } from "@angular/common";
 import {
+  ChangeDetectorRef,
   Component,
   DestroyRef,
   ElementRef,
@@ -430,6 +431,7 @@ export class VaultItemDialogComponent implements OnInit, OnDestroy {
     private archiveService: CipherArchiveService,
     private configService: ConfigService,
     private revealedCipherService: RevealedCipherService,
+    private changeDetectorRef: ChangeDetectorRef,
   ) {
     this.updateTitle();
     this.premiumUpgradeService.upgradeConfirmed$
@@ -518,6 +520,10 @@ export class VaultItemDialogComponent implements OnInit, OnDestroy {
 
     this.showRestore = await this.canUserRestore();
     this.performingInitialLoad = false;
+    // WebDAV's fetch interceptor can resume async continuations outside Angular's zone, so the
+    // default change detection may not run after this await chain. Force a refresh so the loading
+    // spinner is removed and the decrypted cipher view is rendered.
+    this.changeDetectorRef.detectChanges();
   }
 
   ngOnDestroy() {

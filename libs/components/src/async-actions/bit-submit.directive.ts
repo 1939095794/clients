@@ -48,7 +48,19 @@ export class BitSubmitDirective implements OnInit {
 
           return awaitable.pipe(
             catchError((err: unknown) => {
-              logService?.error(`Async submit exception: ${err}`);
+              // Serialize the real cause: template-stringifying a plain Error yields the useless
+              // "[object Object]", which hides why a submit failed.
+              const detail =
+                err instanceof Error
+                  ? err.stack ?? err.message
+                  : (() => {
+                      try {
+                        return JSON.stringify(err);
+                      } catch {
+                        return String(err);
+                      }
+                    })();
+              logService?.error(`Async submit exception: ${detail}`);
               validationService?.showError(err);
               return of(undefined);
             }),

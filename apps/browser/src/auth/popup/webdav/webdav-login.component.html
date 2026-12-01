@@ -1,0 +1,26 @@
+<form [formGroup]="form" (ngSubmit)="submit()" class="tw-flex tw-flex-col tw-gap-4">
+  <bit-form-field>
+    <bit-label>服务器地址</bit-label>
+    <input bitInput type="text" formControlName="serverUrl" autocomplete="off" />
+  </bit-form-field>
+
+  <bit-form-field>
+    <bit-label>账号</bit-label>
+    <input bitInput type="text" formControlName="username" autocomplete="off" />
+  </bit-form-field>
+
+  <bit-form-field>
+    <bit-label>密码</bit-label>
+    <input bitInput type="password" formControlName="password" autocomplete="off" />
+  </bit-form-field>
+
+  <p class="tw-text-danger" *ngIf="errorMessage">{{ errorMessage }}</p>
+
+  <button type="submit" bitButton block buttonType="primary" [disabled]="submitting">
+    <span class="tw-text-center">使用 WebDAV 登录</span>
+  </button>
+
+  <button type="button" bitButton block buttonType="secondary" (click)="goBack()">
+    <span class="tw-text-center">返回</span>
+  </button>
+</form>

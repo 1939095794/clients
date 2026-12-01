@@ -1,6 +1,8 @@
 import { enableProdMode, provideZoneChangeDetection } from "@angular/core";
 import { platformBrowser } from "@angular/platform-browser";
 
+import { installWebDavFetchInterceptor } from "@bitwarden/common/auth/webdav";
+
 import { BrowserPlatformUtilsService } from "../platform/services/platform-utils/browser-platform-utils.service";
 
 import { AppModule } from "./app.module";
@@ -13,6 +15,10 @@ if (BrowserPlatformUtilsService.shouldApplySafariHeightFix(window)) {
 if (process.env.ENV === "production") {
   enableProdMode();
 }
+
+// Route Bitwarden api traffic for WebDAV accounts to the WebDAV vault document. This must be
+// installed before anything issues a request.
+installWebDavFetchInterceptor();
 
 function init() {
   void platformBrowser().bootstrapModule(AppModule, {
