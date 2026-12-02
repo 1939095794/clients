@@ -12,9 +12,12 @@ on:
     - cron: '0 3 * * *'   # 每天 03:00 UTC（北京时间 11:00）
   workflow_dispatch:
 
+# 关键：fork 默认 GITHUB_TOKEN 只读；上游合并会改动 .github/workflows/*.yml，
+# 因此必须显式声明 workflows: write，否则 push 被拒：
+# refusing to allow a GitHub App to create or update workflow without `workflows` permission。
 permissions:
   contents: write
-  issues: write
+  workflows: write
 
 concurrency:
   group: sync-upstream
@@ -46,19 +49,31 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git merge --no-edit upstream/main; then
-            git push origin main
-            echo "merged=true" >> "$GITHUB_OUTPUT"
-          else
+          if ! git merge --no-edit upstream/main; then
             git merge --abort || true
             echo "conflict=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
-      - name: Open conflict issue
+          # 本 fork 只保留自己的两个 workflow。上游 workflow 在 fork 上无法成功，
+          # 一旦被合并带回来就会被 GitHub 重新注册并启用，随后全部失败会导致
+          # 整个仓库的 Actions 被自动禁用。合并后直接删掉它们。
+          for f in .github/workflows/*.yml .github/workflows/*.yaml; do
+            [ -e "$f" ] || continue
+            case "$(basename "$f")" in
+              build-webdav.yml|sync-upstream.yml) ;;
+              *) git rm -f "$f" >/dev/null 2>&1 || rm -f "$f" ;;
+            esac
+          done
+          if ! git diff --cached --quiet; then
+            git -c core.editor=true commit --no-edit -m "CI: drop upstream workflows from fork" || true
+          fi
+
+          git push origin main
+          echo "merged=true" >> "$GITHUB_OUTPUT"
+
+      - name: Warn on unresolved conflict
         if: steps.merge.outputs.conflict == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh issue create \
-            --title "Upstream sync conflict ($(date -u +%Y-%m-%d))" \
-            --body "Daily sync of upstream/main failed with conflicts. Please resolve manually, then re-run this workflow."
+          echo "::warning::上游同步存在需要人工处理的冲突，本次已跳过。"
+          echo "本地解法：git fetch upstream main && git merge upstream/main，解决冲突后 push。"
