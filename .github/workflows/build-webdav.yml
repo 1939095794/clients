@@ -65,6 +65,12 @@ jobs:
           path: apps/desktop/dist/Bitwarden-Portable-*.exe
           if-no-files-found: error
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bitwarden-Windows-Stage
+          path: apps/desktop/dist/Bitwarden-Portable-*.exe
+          if-no-files-found: error
+
   browser-crx:
     name: Browser extension (CRX3)
     runs-on: ubuntu-latest
@@ -109,3 +115,45 @@ jobs:
             Bitwarden-WebDAV.crx
             apps/browser/build/**
           if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bitwarden-CRX-Stage
+          path: Bitwarden-WebDAV.crx
+          if-no-files-found: warn
+
+  # 把两个平台的产物合并发布到 Releases（公开可下载、长期保留，不需要登录）
+  release:
+    name: Publish release
+    needs: [desktop-windows, browser-crx]
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "*-Stage"
+          merge-multiple: true
+          path: out
+
+      - name: Show files
+        run: ls -la out
+
+      - name: Create or update release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: webdav-latest
+          name: WebDAV edition (latest build)
+          body: |
+            自动构建的 WebDAV 改造版 Bitwarden。
+
+            Windows 桌面版与浏览器扩展由 bitwarden/clients fork 构建。
+            - 提交：${{ github.sha }}
+            - 时间：${{ github.event_name }} @ ${{ github.run_number }}
+          files: out/*
+          prerelease: false
+          make_latest: true
+          overwrite_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
