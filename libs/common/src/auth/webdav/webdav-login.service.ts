@@ -391,23 +391,10 @@ export class WebDavLoginService {
     try {
       await this.syncService.fullSync(true);
     } catch (error) {
-      // WebDAV diagnostic build: surface the initial-sync error to the UI. A failed initial sync
-      // leaves the vault empty, which otherwise looks like a broken login with no explanation.
+      // WebDAV diagnostic build: log the initial-sync error. A failed initial sync leaves the
+      // vault empty; the UI-level sync entry points (vault-settings / desktop app) surface the
+      // real reason to the user.
       this.logService.error("WebDAV login: initial sync failed", error);
-      try {
-        const detail =
-          error instanceof Error
-            ? `${error.message}${error.stack ? "\n" + error.stack : ""}`
-            : String(error);
-        this.messageSender.send("showToast", {
-          type: "error",
-          title: "WebDAV 初始同步失败（诊断版）",
-          text: detail.slice(0, 1200),
-          options: { timeout: 20000 },
-        });
-      } catch {
-        // Never let diagnostics break the login flow.
-      }
     }
 
     this.messagingService.send("loggedIn");
