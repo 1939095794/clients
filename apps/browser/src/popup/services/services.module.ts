@@ -258,7 +258,6 @@ import {
 import { fromChromeRuntimeMessaging } from "../../platform/utils/from-chrome-runtime-messaging";
 import { BrowserAutofillNudgeService } from "../../vault/popup/services/browser-autofill-nudge.service";
 import { Fido2UserVerificationService } from "../../vault/services/fido2-user-verification.service";
-import { ForegroundCipherService } from "../../vault/services/foreground-cipher.service";
 import { ExtensionAnonLayoutWrapperDataService } from "../components/extension-anon-layout-wrapper/extension-anon-layout-wrapper-data.service";
 
 import { DebounceNavigationService } from "./debounce-navigation.service";
@@ -280,27 +279,12 @@ const DISK_BACKUP_LOCAL_STORAGE = new SafeInjectionToken<
  */
 const safeProviders: SafeProvider[] = [
   safeProvider(InitService),
-  safeProvider({
-    provide: CipherService,
-    useClass: ForegroundCipherService,
-    deps: [
-      MessageListener,
-      KeyService,
-      LegacyCompatKeyService,
-      DomainSettingsService,
-      ApiService,
-      I18nServiceAbstraction,
-      AutofillSettingsServiceAbstraction,
-      EncryptService,
-      CipherFileUploadService,
-      ConfigService,
-      StateProvider,
-      AccountServiceAbstraction,
-      LogService,
-      CipherEncryptionService,
-      CipherSdkService,
-    ],
-  }),
+  // WebDAV note: removed the popup's ForegroundCipherService override. It fetched list views
+  // from the background via GET_CIPHER_LIST_VIEWS, but with WebDAV the sync runs in the popup and
+  // the background holds no ciphers, so the background's firstValueFrom(...filter(views != null))
+  // never resolved and the popup vault list stayed on its skeleton forever. Removing this
+  // override lets JslibServicesModule's local, state-backed CipherService take effect (the same
+  // one desktop uses), which decrypts the ciphers the popup itself just synced.
   safeProvider(DebounceNavigationService),
   safeProvider(DialogService),
   safeProvider(PopupCloseWarningService),

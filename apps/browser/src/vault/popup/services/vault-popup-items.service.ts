@@ -7,7 +7,6 @@ import {
   filter,
   map,
   merge,
-  MonoTypeOperatorFunction,
   Observable,
   of,
   shareReplay,
@@ -26,7 +25,6 @@ import { AccountService } from "@bitwarden/common/auth/abstractions/account.serv
 import { getUserId } from "@bitwarden/common/auth/services/account.service";
 import { FeatureFlag } from "@bitwarden/common/enums/feature-flag.enum";
 import { ConfigService } from "@bitwarden/common/platform/abstractions/config/config.service";
-import { SyncService } from "@bitwarden/common/platform/sync";
 import { CipherId, CollectionId, OrganizationId, UserId } from "@bitwarden/common/types/guid";
 import { CipherService } from "@bitwarden/common/vault/abstractions/cipher.service";
 import { RevealedCipherService } from "@bitwarden/common/vault/abstractions/revealed-cipher.service";
@@ -43,7 +41,6 @@ import { RestrictedCipherPolicy } from "@bitwarden/common/vault/utils/restricted
 
 import { runInsideAngular } from "../../../platform/browser/run-inside-angular.operator";
 import { PopupViewCacheService } from "../../../platform/popup/view-cache/popup-view-cache.service";
-import { waitUntil } from "../../util";
 import { PopupCipherViewLike } from "../views/popup-cipher.view";
 
 import { VaultPopupAutofillService } from "./vault-popup-autofill.service";
@@ -141,7 +138,11 @@ export class VaultPopupItemsService {
           debounceTime(0),
           runInsideAngular(this.ngZone),
           tap(() => this._ciphersLoading$.next()),
-          waitUntilSync(this.syncService),
+          // WebDAV note: removed the popup-only waitUntilSync() gate here. It waited for
+          // activeUserLastSync$() to emit a non-null date, but WebDAV sync state is populated
+          // in the popup context and that stream can stay null, leaving the cipher list stalled
+          // on its skeleton forever. Desktop/Android have no such gate and render fine. Since
+          // fullSync is awaited during WebDAV login, ciphers are already synced when this runs.
           switchMap((ciphers) =>
             combineLatest([
               of(ciphers),
@@ -392,7 +393,6 @@ export class VaultPopupItemsService {
     private searchService: SearchService,
     private collectionService: CollectionService,
     private vaultPopupAutofillService: VaultPopupAutofillService,
-    private syncService: SyncService,
     private accountService: AccountService,
     private ngZone: NgZone,
     private restrictedItemTypesService: RestrictedItemTypesService,
@@ -479,11 +479,3 @@ const withRevealedViews = (
             })
           : cipher;
       });
-
-/**
- * Operator that waits until the active account has synced at least once before allowing the source to continue emission.
- * @param syncService
- */
-const waitUntilSync = <T>(syncService: SyncService): MonoTypeOperatorFunction<T> => {
-  return waitUntil(syncService.activeUserLastSync$().pipe(filter((lastSync) => lastSync != null)));
-};
