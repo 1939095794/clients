@@ -38,6 +38,14 @@ jobs:
         working-directory: apps/desktop/desktop_native
         run: node build.js --target=x86_64-pc-windows-msvc --release
 
+      # 把单调递增的 buildNumber 注入桌面端更新常量，供客户端比对是否有新版本
+      - name: Inject WebDAV build number (desktop)
+        shell: bash
+        run: |
+          F="apps/desktop/src/main/webdav-update-constants.ts"
+          sed -i -E "s/(WEBDAV_BUILD_NUMBER[[:space:]]*=[[:space:]]*)[0-9]+/\1${{ github.run_number }}/" "$F"
+          grep WEBDAV_BUILD_NUMBER "$F"
+
       - name: Build desktop bundles (oss)
         working-directory: apps/desktop
         run: npm run build:oss
@@ -84,6 +92,13 @@ jobs:
 
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
+
+      # 把单调递增的 buildNumber 注入扩展更新常量
+      - name: Inject WebDAV build number (browser)
+        run: |
+          F="apps/browser/src/webdav-update-constants.ts"
+          sed -i -E "s/(WEBDAV_BUILD_NUMBER[[:space:]]*=[[:space:]]*)[0-9]+/\1${{ github.run_number }}/" "$F"
+          grep WEBDAV_BUILD_NUMBER "$F"
 
       - name: Build browser extension
         run: npm run build:prod:chrome --workspace @bitwarden/browser
@@ -139,6 +154,56 @@ jobs:
 
       - name: Show files
         run: ls -la out
+
+      # 生成机器可读的版本清单，供桌面/扩展客户端检查更新与校验下载
+      - name: Generate version manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          PUB="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          # 找资产（download-artifact merge 后都在 out/ 下）
+          EXE="$(find out -maxdepth 1 -name 'Bitwarden-Portable-*.exe' | head -1)"
+          CRX="$(find out -maxdepth 1 -name 'Bitwarden-WebDAV.crx' | head -1)"
+
+          sha() { sha256sum "$1" | awk '{print $1}'; }
+          size() { stat -c %s "$1"; }
+
+          if [ -n "$EXE" ]; then
+            cat > out/desktop-version.json <<EOF
+          {
+            "schemaVersion": 1,
+            "product": "desktop",
+            "buildNumber": ${{ github.run_number }},
+            "versionName": "$(node -p "require('./apps/desktop/package.json').version" 2>/dev/null || echo '2026.12.0')",
+            "publishedAt": "$PUB",
+            "commit": "${{ github.sha }}",
+            "notes": "WebDAV 版自动构建更新",
+            "assets": [
+              { "name": "$(basename "$EXE")", "sha256": "$(sha "$EXE")", "size": $(size "$EXE") }
+            ]
+          }
+          EOF
+          fi
+
+          if [ -n "$CRX" ]; then
+            cat > out/browser-version.json <<EOF
+          {
+            "schemaVersion": 1,
+            "product": "browser",
+            "buildNumber": ${{ github.run_number }},
+            "versionName": "$(node -p "require('./apps/browser/package.json').version" 2>/dev/null || echo '2026.12.0')",
+            "publishedAt": "$PUB",
+            "commit": "${{ github.sha }}",
+            "notes": "WebDAV 版自动构建更新",
+            "assets": [
+              { "name": "$(basename "$CRX")", "sha256": "$(sha "$CRX")", "size": $(size "$CRX") }
+            ]
+          }
+          EOF
+          fi
+
+          echo '=== desktop-version.json ==='; cat out/desktop-version.json 2>/dev/null || echo '(no exe)'
+          echo '=== browser-version.json ==='; cat out/browser-version.json 2>/dev/null || echo '(no crx)'
 
       - name: Create or update release
         uses: softprops/action-gh-release@v2

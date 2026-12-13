@@ -11,6 +11,7 @@ import { isDev } from "../utils";
 
 import { isMacAppStore, isWindowsPortable, isWindowsStore } from "./platform-utils.main";
 import { WindowMain } from "./window.main";
+import { WebDavUpdater } from "./webdav-updater";
 
 const UpdaterCheckInitialDelay = 5 * 1000; // 5 seconds
 const UpdaterCheckInterval = 12 * 60 * 60 * 1000; // 12 hours
@@ -39,6 +40,7 @@ export class UpdaterMain {
     private logService: LogService,
     private windowMain: WindowMain,
     private shell: SafeShell,
+    private webDavUpdater: WebDavUpdater,
   ) {
     autoUpdater.logger = log;
 
@@ -56,6 +58,9 @@ export class UpdaterMain {
   }
 
   async init() {
+    // Windows portable 走独立的 WebDAV GitHub 更新器，其余平台沿用 electron-updater。
+    this.webDavUpdater.init();
+
     global.setTimeout(async () => await this.checkForUpdate(), UpdaterCheckInitialDelay);
     global.setInterval(async () => await this.checkForUpdate(), UpdaterCheckInterval);
 
@@ -127,6 +132,12 @@ export class UpdaterMain {
 
   async checkForUpdate(withFeedback = false) {
     if (isDev()) {
+      return;
+    }
+
+    // portable exe 无法被 electron-updater 覆盖，委托给 WebDAV 更新器。
+    if (this.webDavUpdater.isEnabled()) {
+      await this.webDavUpdater.checkForUpdate(withFeedback);
       return;
     }
 

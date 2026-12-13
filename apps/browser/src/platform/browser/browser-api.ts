@@ -930,6 +930,53 @@ export class BrowserApi {
     });
   }
 
+  /**
+   * Creates a notification using the browser notification API.
+   *
+   * @param notificationId - Stable id used to identify this notification (e.g. on click).
+   * @param options - The notification content and icon.
+   */
+  static createNotification(
+    notificationId: string,
+    options: chrome.notifications.NotificationCreateOptions,
+  ): Promise<string> {
+    if (BrowserApi.isWebExtensionsApi && browser.notifications != null) {
+      return browser.notifications.create(notificationId, options);
+    }
+    return new Promise<string>((resolve) =>
+      chrome.notifications.create(notificationId, options, resolve),
+    );
+  }
+
+  /**
+   * Reads a single value from local extension storage.
+   */
+  static getFromLocalStorage<T>(key: string): Promise<T | undefined> {
+    return new Promise((resolve) => {
+      chrome.storage.local.get(key, (items) => resolve(items?.[key] as T | undefined));
+    });
+  }
+
+  /**
+   * Writes a single value to local extension storage.
+   */
+  static setInLocalStorage(key: string, value: unknown): Promise<void> {
+    return new Promise((resolve) => {
+      chrome.storage.local.set({ [key]: value }, () => resolve());
+    });
+  }
+
+  /**
+   * Creates or replaces a named browser alarm.
+   */
+  static async createAlarm(name: string, info: chrome.alarms.AlarmCreateInfo): Promise<void> {
+    if (typeof browser !== "undefined" && browser.alarms != null) {
+      await browser.alarms.create(name, info);
+      return;
+    }
+    return new Promise((resolve) => chrome.alarms.create(name, info, resolve));
+  }
+
   static getPlatformInfo(): Promise<browser.runtime.PlatformInfo | chrome.runtime.PlatformInfo> {
     if (BrowserApi.isWebExtensionsApi) {
       return browser.runtime.getPlatformInfo();

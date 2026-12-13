@@ -65,6 +65,7 @@ import { OnePasswordSsoMain } from "./main/tools/import/onepassword-sso.main";
 import { TrayMain } from "./main/tray.main";
 import { UpdaterMain } from "./main/updater.main";
 import { WindowMain } from "./main/window.main";
+import { WebDavUpdater } from "./main/webdav-updater";
 import { flagEnabled } from "./platform/flags";
 import { ClipboardMain } from "./platform/main/clipboard.main";
 import { DesktopCredentialStorageListener } from "./platform/main/desktop-credential-storage-listener";
@@ -101,6 +102,7 @@ export class Main {
   windowMain: WindowMain;
   messagingMain: MessagingMain;
   updaterMain: UpdaterMain;
+  webDavUpdater: WebDavUpdater;
   menuMain: MenuMain;
   powerMonitorMain: PowerMonitorMain;
   trayMain: TrayMain;
@@ -279,11 +281,14 @@ export class Main {
     );
 
     this.messagingMain = new MessagingMain(this, this.desktopSettingsService);
+    // Windows portable 版的 GitHub 自动更新器（electron-updater 不支持 portable 自更新）。
+    this.webDavUpdater = new WebDavUpdater(() => this.windowMain.win);
     this.updaterMain = new UpdaterMain(
       this.i18nService,
       this.logService,
       this.windowMain,
       this.shell,
+      this.webDavUpdater,
     );
 
     const messageSubject = new Subject<Message<Record<string, unknown>>>();
