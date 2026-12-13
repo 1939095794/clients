@@ -81,7 +81,16 @@ async function resolveContext(request: Request): Promise<RequestContext | null> 
   const headerUserId = decodeUserIdFromAuthorizationHeader(request.headers.get("authorization"));
   if (headerUserId) {
     const entry = await getWebDavAccount(headerUserId);
-    return entry === null ? null : { userId: headerUserId, entry };
+    if (entry !== null) {
+      return { userId: headerUserId, entry };
+    }
+    // WebDAV diagnostic: a background service worker can be torn down and restarted between the
+    // login (which saved the account) and the sync request, so the token's user id may no longer
+    // resolve against the account map. Without a fallback the sync request is treated as a regular
+    // Bitwarden call and released to the real network, where it hangs until the popup's 30s
+    // "Sync timed out." kills it. Fall back to the active WebDAV account when one exists.
+    const active = await getActiveWebDavAccount();
+    return active === null ? null : { userId: active.userId, entry: active.entry };
   }
 
   const active = await getActiveWebDavAccount();

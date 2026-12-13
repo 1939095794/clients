@@ -88,8 +88,11 @@ export class ForegroundSyncService extends CoreSyncService {
         this.messageListener.messages$(FULL_SYNC_FINISHED).pipe(
           filter((m) => m.requestId === requestId),
           timeout({
-            first: 30_000,
-            // If we haven't heard back in 30 seconds, just pretend we heard back about an unsuccessful sync.
+            // WebDAV diagnostic: the WebDAV vault document read inside the background sync has
+            // its own 30s timeout. Keep the foreground wait strictly longer so the real error
+            // (401/404/network) reaches the UI instead of being masked by "Sync timed out.".
+            first: 120_000,
+            // If we haven't heard back in time, just pretend we heard back about an unsuccessful sync.
             with: () => {
               this.logService.warning(
                 "ForegroundSyncService did not receive a message back in a reasonable time.",
