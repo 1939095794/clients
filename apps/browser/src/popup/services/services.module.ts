@@ -3,7 +3,6 @@
 import { APP_INITIALIZER, NgModule, NgZone } from "@angular/core";
 import { merge, of, Subject } from "rxjs";
 
-import { CollectionService } from "@bitwarden/admin-console/common";
 import { DeviceManagementComponentServiceAbstraction } from "@bitwarden/angular/auth/device-management/device-management-component.service.abstraction";
 import { LoginViaWebAuthnComponentService } from "@bitwarden/angular/auth/login-via-webauthn/login-via-webauthn-component.service";
 import { ChangePasswordService } from "@bitwarden/angular/auth/password-management/change-password";
@@ -142,15 +141,11 @@ import { WindowStorageService } from "@bitwarden/common/platform/storage/window-
 import { SyncService } from "@bitwarden/common/platform/sync";
 import { SystemNotificationsService } from "@bitwarden/common/platform/system-notifications/system-notifications.service";
 import { UnsupportedSystemNotificationsService } from "@bitwarden/common/platform/system-notifications/unsupported-system-notifications.service";
-import { SendApiService } from "@bitwarden/common/tools/send/services/send-api.service.abstraction";
-import { InternalSendService } from "@bitwarden/common/tools/send/services/send.service.abstraction";
 import { CipherArchiveService } from "@bitwarden/common/vault/abstractions/cipher-archive.service";
 import { CipherEncryptionService } from "@bitwarden/common/vault/abstractions/cipher-encryption.service";
 import { CipherSdkService } from "@bitwarden/common/vault/abstractions/cipher-sdk.service";
 import { CipherService } from "@bitwarden/common/vault/abstractions/cipher.service";
 import { CipherFileUploadService } from "@bitwarden/common/vault/abstractions/file-upload/cipher-file-upload.service";
-import { FolderApiServiceAbstraction } from "@bitwarden/common/vault/abstractions/folder/folder-api.service.abstraction";
-import { InternalFolderService } from "@bitwarden/common/vault/abstractions/folder/folder.service.abstraction";
 import { TotpService as TotpServiceAbstraction } from "@bitwarden/common/vault/abstractions/totp.service";
 import { DefaultCipherArchiveService } from "@bitwarden/common/vault/services/default-cipher-archive.service";
 import { RestrictedItemTypesService } from "@bitwarden/common/vault/services/restricted-item-types.service";
@@ -256,7 +251,6 @@ import { BrowserSdkLoadService } from "../../platform/services/sdk/browser-sdk-l
 import { ForegroundTaskSchedulerService } from "../../platform/services/task-scheduler/foreground-task-scheduler.service";
 import { BrowserStorageServiceProvider } from "../../platform/storage/browser-storage-service.provider";
 import { ForegroundMemoryStorageService } from "../../platform/storage/foreground-memory-storage.service";
-import { ForegroundSyncService } from "../../platform/sync/foreground-sync.service";
 import {
   BrowserSystemNotificationService,
   isNotificationsSupported,
@@ -442,28 +436,14 @@ const safeProviders: SafeProvider[] = [
     useClass: ForegroundBrowserBiometricsService,
     deps: [PlatformUtilsService],
   }),
-  safeProvider({
-    provide: SyncService,
-    useClass: ForegroundSyncService,
-    deps: [
-      TokenService,
-      InternalFolderService,
-      FolderApiServiceAbstraction,
-      MessageSender,
-      LogService,
-      CipherService,
-      CollectionService,
-      ApiService,
-      AccountServiceAbstraction,
-      AuthService,
-      InternalSendService,
-      SendApiService,
-      MessageListener,
-      StateProvider,
-      ConfigService,
-      SdkService,
-    ],
-  }),
+  // WebDAV: the popup must run a REAL sync in its own process, not the ForegroundSyncService
+  // proxy that hands the work to the background and waits for a FULL_SYNC_FINISHED reply. On the
+  // mobile browsers used for this WebDAV build that reply never arrives (message chain / background
+  // lifecycle), so the popup sat for 120s and reported "Sync timed out." while the vault stayed
+  // empty. Removing this override lets the DefaultSyncService binding already registered by
+  // JslibServicesModule (imported below) take effect. The WebDAV fetch interceptor + account config
+  // are installed in the popup bootstrap and read from chrome.storage.local, so a self-contained
+  // sync in the popup works without the background.
   safeProvider({
     provide: DomainSettingsService,
     useClass: DefaultDomainSettingsService,
