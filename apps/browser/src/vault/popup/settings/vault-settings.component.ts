@@ -116,22 +116,28 @@ export class VaultSettingsComponent implements OnInit, OnDestroy {
     let toastConfig: ToastOptions;
 
     try {
-      const success = await this.syncService.fullSync(true);
-      if (success) {
-        await this.setLastSync();
-        this.messagingService.send(FORCE_TARGETING_RULES_UPDATE_COMMAND);
-        toastConfig = {
-          variant: "success",
-          title: "",
-          message: this.i18nService.t("syncingComplete"),
-        };
-      } else {
-        toastConfig = { variant: "error", title: "", message: this.i18nService.t("syncingFailed") };
-      }
-      this.toastService.showToast(toastConfig);
+      // WebDAV diagnostic build: request that fullSync rethrow so the real error reaches this
+      // catch instead of being reduced to a bare "false" and a generic "sync failed" toast that
+      // would overwrite the diagnostic toast emitted inside fullSync.
+      await this.syncService.fullSync(true, true);
+      await this.setLastSync();
+      this.messagingService.send(FORCE_TARGETING_RULES_UPDATE_COMMAND);
+      toastConfig = {
+        variant: "success",
+        title: "",
+        message: this.i18nService.t("syncingComplete"),
+      };
+    } catch (e) {
+      const detail = e instanceof Error ? `${e.message}${e.stack ? "\n" + e.stack : ""}` : String(e);
+      toastConfig = {
+        variant: "error",
+        title: "WebDAV 同步错误（诊断版）",
+        message: detail.slice(0, 1200),
+      };
     } finally {
       this.syncLoading = false;
     }
+    this.toastService.showToast(toastConfig);
   }
 
   private async setLastSync() {

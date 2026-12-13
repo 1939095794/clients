@@ -360,12 +360,11 @@ export class AppComponent implements OnInit, OnDestroy {
                 null,
                 this.i18nService.t("syncingComplete"),
               );
-            } catch {
-              this.platformUtilsService.showToast(
-                "error",
-                null,
-                this.i18nService.t("syncingFailed"),
-              );
+            } catch (e) {
+              // WebDAV diagnostic build: surface the real sync error instead of a generic message.
+              const detail =
+                e instanceof Error ? `${e.message}${e.stack ? "\n" + e.stack : ""}` : String(e);
+              this.platformUtilsService.showToast("error", "WebDAV 同步错误（诊断版）", detail.slice(0, 1200));
             }
             break;
           case "checkSyncVault":
