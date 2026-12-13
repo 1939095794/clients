@@ -13,6 +13,7 @@ import BrowserPopupUtils, {
   PopupWidthOption,
   PopupWidthOptions,
 } from "../../browser/browser-popup-utils";
+import { isMobileUserAgent } from "../../browser/popup-view";
 
 const POPUP_WIDTH_KEY_DEF = new KeyDefinition<PopupWidthOption>(POPUP_STYLE_DISK, "popup-width", {
   deserializer: (s) => s,
@@ -66,7 +67,12 @@ export class PopupSizeService {
     const availHeight =
       screenAvailHeight < MAX_EXT_HEIGHT ? screenAvailHeight : extensionInnerHeight;
 
-    if (!BrowserPopupUtils.inPopup(window) || isInChromeTab) {
+    // WebDAV mobile optimization: on a mobile browser the popup is rendered at
+    // the window width rather than as a desktop action popup. Use the fluid
+    // full-width layout and skip the fixed-width path below.
+    if (isMobileUserAgent()) {
+      window.document.documentElement.classList.add("body-full");
+    } else if (!BrowserPopupUtils.inPopup(window) || isInChromeTab) {
       window.document.documentElement.classList.add("body-full");
     } else if (availHeight < 300) {
       window.document.documentElement.classList.add("body-3xs");
@@ -80,6 +86,11 @@ export class PopupSizeService {
   }
 
   private static async setStyle(width: PopupWidthOption) {
+    // WebDAV mobile optimization: keep the popup fluid on mobile; no fixed px width.
+    if (isMobileUserAgent()) {
+      return;
+    }
+
     const isInTab = await BrowserPopupUtils.isInTab();
     const pxWidth = PopupWidthOptions[width] ?? PopupWidthOptions.default;
 

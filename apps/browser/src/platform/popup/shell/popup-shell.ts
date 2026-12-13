@@ -2,6 +2,7 @@ import {
   POPUP_THEME_STORAGE_KEY,
   POPUP_WIDTH_STORAGE_KEY,
   PopupWidthOptions,
+  isMobileUserAgent,
   isPopupLocation,
   parsePopupWidthOption,
 } from "../../browser/popup-view";
@@ -30,7 +31,10 @@ function isActionPopup(): boolean {
 export function styleShell() {
   try {
     // A tab has no fixed width; `PopupSizeService` makes the same distinction.
-    if (isActionPopup()) {
+    // WebDAV mobile optimization: on a mobile browser the popup renders at the
+    // window width, so leave it fluid (100%, via html.body-full) instead of
+    // pinning a 480px width that would overflow a phone screen.
+    if (isActionPopup() && !isMobileUserAgent()) {
       const option = parsePopupWidthOption(localStorage.getItem(POPUP_WIDTH_STORAGE_KEY));
       document.body.style.width = `${PopupWidthOptions[option ?? "default"]}px`;
     }

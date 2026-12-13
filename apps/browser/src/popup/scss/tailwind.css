@@ -69,6 +69,36 @@
   }
 
   /**
+   * WebDAV mobile optimization: touch affordances.
+   *
+   * The vault popup was designed for a desktop cursor. The "fill" action is
+   * transparent until hover, and icon buttons default to 40px (the header
+   * back button is 32px in vfo1). A touch screen has no hover and 40px is below
+   * the 44px recommended target, so on coarse-pointer devices we keep the fill
+   * action permanently visible and enlarge icon hit areas. Desktop behaviour is
+   * unchanged because these rules only apply when there is no hover / a coarse
+   * pointer.
+   */
+  @media (hover: none), (pointer: coarse) {
+    .webdav-fill-action {
+      opacity: 1 !important;
+    }
+
+    button[bitIconButton],
+    button[bit-action],
+    [bitItemAction] button {
+      min-width: 44px;
+      min-height: 44px;
+    }
+
+    /* Navigation rows should be comfortably tappable on a phone. */
+    bit-nav-item button,
+    bit-bottom-navigation button {
+      min-height: 44px;
+    }
+  }
+
+  /**
    * Workaround for slow performance on external monitors on Chrome + MacOS
    * See: https://bugs.chromium.org/p/chromium/issues/detail?id=971701#c64
    */

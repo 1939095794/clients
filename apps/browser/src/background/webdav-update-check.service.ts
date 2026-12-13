@@ -56,12 +56,29 @@ export async function checkForUpdate(): Promise<void> {
       ? `发现新版本 ${versionName}，点击打开发布页面手动安装。\n\n${info.notes}`
       : `发现新版本 ${versionName}，点击打开发布页面手动安装。`;
 
-    await BrowserApi.createNotification(NOTIFICATION_ID, {
-      type: "basic",
-      iconUrl: BrowserApi.getRuntimeURL("images/icon128.png"),
-      title: "Bitwarden WebDAV 有新版本",
-      message,
-    });
+    let notified = false;
+    try {
+      await BrowserApi.createNotification(NOTIFICATION_ID, {
+        type: "basic",
+        iconUrl: BrowserApi.getRuntimeURL("images/icon128.png"),
+        title: "Bitwarden WebDAV 有新版本",
+        message,
+      });
+      notified = true;
+    } catch {
+      // Notifications are unavailable on some mobile browsers; fall back to a badge hint.
+    }
+
+    // WebDAV mobile optimization: if no notification could be shown (common on
+    // mobile browsers), set a badge on the toolbar icon so the update is still
+    // discoverable. The notification click handler below opens the release page.
+    if (!notified) {
+      try {
+        await BrowserApi.setBadgeText("新");
+      } catch {
+        // Badge API unavailable: nothing more we can do in that browser.
+      }
+    }
 
     await BrowserApi.setInLocalStorage(NOTIFIED_BUILD_KEY, buildNumber);
   } catch {

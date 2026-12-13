@@ -949,6 +949,18 @@ export class BrowserApi {
   }
 
   /**
+   * WebDAV mobile optimization: sets the action badge text. On mobile browsers
+   * the notifications API is often unavailable, so a small badge on the toolbar
+   * icon is used as a fallback hint that an update is available.
+   */
+  static setBadgeText(text: string): Promise<void> {
+    if (typeof chrome !== "undefined" && chrome.action?.setBadgeText != null) {
+      return new Promise((resolve) => chrome.action.setBadgeText({ text }, resolve));
+    }
+    return Promise.resolve();
+  }
+
+  /**
    * Reads a single value from local extension storage.
    */
   static getFromLocalStorage<T>(key: string): Promise<T | undefined> {

@@ -33,3 +33,14 @@ export function parsePopupWidthOption(stored: unknown): PopupWidthOption | null 
 export function isPopupLocation(href: string): boolean {
   return !href.includes("uilocation=") || href.includes("uilocation=popup");
 }
+
+/**
+ * WebDAV mobile optimization: touch/mobile browsers render the extension popup
+ * at the browser window width, so a fixed 480px popup overflows a narrow phone
+ * screen. Detect a mobile UA so the shell and size service can fall back to a
+ * full-width, fluid layout (`html.body-full`) on those devices.
+ */
+export function isMobileUserAgent(): boolean {
+  return typeof navigator !== "undefined" &&
+    /android|iphone|ipad|ipod|mobile|silk|kindle/i.test(navigator.userAgent);
+}
