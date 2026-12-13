@@ -193,6 +193,24 @@ export class DefaultSyncService extends CoreSyncService {
       syncMeasurement.finish([["Forced", forceSync]]);
       return this.syncCompleted(true, userId);
     } catch (e) {
+      // WebDAV diagnostic build: surface the real sync error to the UI instead of silently
+      // swallowing it. The popup/desktop shell already listens for the "showToast" command
+      // (apps/browser/src/popup/app.component.ts) and renders it, so the underlying cause of a
+      // failed WebDAV sync becomes visible rather than a generic "sync failed" message.
+      // Wrapped in its own try/catch so diagnostics can never break the sync error path.
+      try {
+        const message = e instanceof Error ? e.message : String(e);
+        const stack = e instanceof Error && e.stack != null ? e.stack : "";
+        const detail = `${message}${stack ? "\n" + stack : ""}`.slice(0, 1200);
+        this.messageSender.send("showToast", {
+          type: "error",
+          title: "WebDAV 同步错误（诊断版）",
+          text: detail,
+          options: { timeout: 20000 },
+        });
+      } catch {
+        // Never let the diagnostic channel interfere with normal sync error handling.
+      }
       if (allowThrowOnError) {
         this.syncCompleted(false, userId);
         throw e;
