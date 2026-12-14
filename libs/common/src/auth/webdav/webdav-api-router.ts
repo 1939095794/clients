@@ -133,9 +133,19 @@ function buildProfile(context: RequestContext): any {
 
 function buildUserDecryption(context: RequestContext): any {
   const { entry } = context;
+  // The wrapped user key in the vault document is bound to a specific salt (the lowercased vault
+  // e-mail, normalised by master-password.service.ts:208 at encryption time). Reusing the raw
+  // WebDAV username here is unsafe: if it differs from that e-mail in case or spelling, sync would
+  // overwrite the correctly-derived MASTER_PASSWORD_UNLOCK_DATA with a mismatched salt, and every
+  // unlock after a lock/sync would fail with "invalid password" (while a fresh login still works).
+  // Prefer the salt persisted at login time; fall back to the lowercased e-mail for accounts saved
+  // before the salt field existed.
+  const salt =
+    entry.config.salt ??
+    (entry.config.username ?? "").trim().toLowerCase();
   return {
     masterPasswordUnlock: {
-      salt: entry.config.username,
+      salt,
       kdf: {
         kdfType: 0,
         iterations: entry.config.kdfIterations,

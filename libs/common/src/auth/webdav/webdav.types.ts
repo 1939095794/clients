@@ -17,6 +17,16 @@ export interface WebDavConfig {
   password: string;
   /** PBKDF2 iterations used to derive the local master key. */
   kdfIterations: number;
+  /**
+   * Master-key derivation salt (the lowercased vault e-mail), persisted at login time.
+   *
+   * The sync response's `userDecryption` must reuse exactly this salt: the wrapped user key in the
+   * vault document was encrypted with the lowercased e-mail, so if sync were to rebuild the salt from
+   * the raw WebDAV username (which may differ from the e-mail in case or spelling) the master key no
+   * longer matches the ciphertext and every unlock after a lock/sync fails with "invalid password".
+   * Optional for backwards compatibility with accounts saved before this field existed.
+   */
+  salt?: string;
 }
 
 /**

@@ -287,9 +287,12 @@ export class WebDavLoginService {
 
     const userId = webDavUserId(serverUrl, webDavUsername) as UserId;
     const kdf = new PBKDF2KdfConfig(WebDavLoginService.DEFAULT_KDF_ITERATIONS);
-    // The e-mail is the key derivation salt, exactly like the Android client derives it. It is
-    // deliberately not normalized to lower case: both clients use the address as typed (trimmed),
-    // so a vault created by one of them opens with the other.
+    // The e-mail is the key derivation salt, exactly like the Android client derives it. The SDK's
+    // makeMasterPasswordUnlockData / unwrap routines always lowercase+trim the salt internally
+    // (master-password.service.ts:208), so the ciphertext is bound to the LOWERCASED address. We must
+    // derive with the same normalized value here, otherwise the stored salt and the ciphertext
+    // disagree and every unlock after a lock/sync fails with "invalid password". Persist the salt so
+    // that the sync response's userDecryption can reuse it verbatim.
     const salt = this.toSalt(email);
 
     // Derive the master key, then resolve the account key material. This mirrors what the
@@ -330,6 +333,8 @@ export class WebDavLoginService {
         username: webDavUsername,
         password: webDavPassword,
         kdfIterations: WebDavLoginService.DEFAULT_KDF_ITERATIONS,
+        // Persist the exact salt the user key was wrapped with, so the sync response can reuse it.
+        salt,
       },
       accountData,
     });
@@ -489,8 +494,15 @@ export class WebDavLoginService {
     }
   }
 
-  /** Casts an e-mail address to the branded salt type used by the key management services. */
+  /**
+   * Derives the branded master-password salt from an e-mail address.
+   *
+   * The SDK helpers (`makeMasterPasswordUnlockData`, `unwrapUserKeyFromMasterPasswordUnlockData`)
+   * always lowercase+trim the salt before deriving the master key (master-password.service.ts:208).
+   * The ciphertext in the vault document is therefore bound to the lowercased address. Every caller
+   * must use the same normalized value or unlock fails after a lock/sync with "invalid password".
+   */
   private toSalt(email: string): MasterPasswordSalt {
-    return email.trim() as unknown as MasterPasswordSalt;
+    return email.trim().toLowerCase() as unknown as MasterPasswordSalt;
   }
 }

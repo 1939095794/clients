@@ -429,9 +429,20 @@ export class LockComponent implements OnInit, OnDestroy {
     });
 
     if (confirmed && this.activeAccount != null) {
-      await this.logoutService.logout(this.activeAccount.id, "userInitiated");
-      // navigate to root so redirect guard can properly route next active user or null user to correct page
-      await this.router.navigate(["/"]);
+      try {
+        // WebDAV accounts are local-only: their logout coordination with the browser background can
+        // stall (the background logout pipeline may never emit its completion message), which left
+        // the lock screen frozen on "logging out" forever. Bound how long we wait for the logout
+        // handshake; the background still completes the real cleanup regardless of this timeout.
+        await Promise.race([
+          this.logoutService.logout(this.activeAccount.id, "userInitiated"),
+          new Promise<void>((resolve) => setTimeout(resolve, 8_000)),
+        ]);
+      } finally {
+        // navigate to root so redirect guard can properly route next active user or null user to correct page.
+        // Always run, even if the logout promise rejected or timed out, so the UI never stays frozen.
+        await this.router.navigate(["/"]);
+      }
     }
   }
 
