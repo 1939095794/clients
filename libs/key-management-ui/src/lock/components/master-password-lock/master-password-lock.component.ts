@@ -135,10 +135,14 @@ export class MasterPasswordLockComponent implements OnInit, OnDestroy {
         "[MasterPasswordLockComponent] Failed to unlock via master password",
         error,
       );
+      // [DEBUG-unlock] WebDAV diagnostic build: surface the real swallowed error so the
+      // actual failure (missing unlock data vs SDK crypto error) is visible on-device.
+      const err = error as Error;
+      const detail = `${err?.name ?? "Error"}: ${err?.message ?? String(error)} | ${(err?.stack ?? "").slice(0, 400)}`;
       this.toastService.showToast({
         variant: "error",
-        title: this.i18nService.t("errorOccurred"),
-        message: this.i18nService.t("invalidMasterPassword"),
+        title: "WebDAV unlock diag",
+        message: `[DIAG][user=${activeUserId}] ${detail}`,
       });
     }
   }
