@@ -390,9 +390,11 @@ export class WebDavLoginService {
       userId,
     );
 
-    // Unlock with the freshly derived master password and pull the vault out of WebDAV.
-    await this.unlockService.unlockWithMasterPassword(userId, masterPassword);
-
+    // Pull the vault out of WebDAV *before* unlocking. The sync's crypto `on_sync` hook rebuilds
+    // the SDK crypto state; running it on an already-unlocked client corrupts the persisted
+    // master-password unlock data, so every later (post-lock) unlock fails with
+    // EncryptionSettingsError ("The decryption operation failed"). This matches the official
+    // Bitwarden order of sync-then-unlock as well.
     try {
       await this.syncService.fullSync(true);
     } catch (error) {
@@ -401,6 +403,8 @@ export class WebDavLoginService {
       // real reason to the user.
       this.logService.error("WebDAV login: initial sync failed", error);
     }
+
+    await this.unlockService.unlockWithMasterPassword(userId, masterPassword);
 
     this.messagingService.send("loggedIn");
     return userId;
