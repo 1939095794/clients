@@ -1,7 +1,7 @@
 name: Build WebDAV edition (desktop + browser)
 
 # WebDAV 改造版 Bitwarden —— 三端之一：clients fork
-# 产物：Windows portable exe + 浏览器扩展 CRX3
+# 产物：Windows portable exe + 浏览器扩展 CRX3 + 可加载的 unpacked zip
 # 触发：push 到 main（上游同步合并后会自动重跑）、手动触发
 
 on:
@@ -109,6 +109,14 @@ jobs:
           grep -q "bitwarden-vault.json" apps/browser/build/background.js
           echo "WebDAV background bundle OK"
 
+      # CRX3 用私钥签名，Chrome 对非商店 CRX 下载会拦截/删除；
+      # 同时提供 unpacked zip，用户解压后走 chrome://extensions「加载已解压的扩展程序」
+      - name: Pack unpacked extension as zip
+        run: |
+          cd apps/browser/build
+          zip -r "$GITHUB_WORKSPACE/Bitwarden-WebDAV-unpacked.zip" .
+          echo "Zipped unpacked browser build"
+
       # pem 不入库，存在 fork 仓库 Settings → Secrets → CRX_SIGNING_KEY（base64 全文）
       - name: Restore CRX signing key
         env:
@@ -128,13 +136,16 @@ jobs:
           name: Bitwarden-WebDAV-CRX
           path: |
             Bitwarden-WebDAV.crx
+            Bitwarden-WebDAV-unpacked.zip
             apps/browser/build/**
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
         with:
           name: Bitwarden-CRX-Stage
-          path: Bitwarden-WebDAV.crx
+          path: |
+            Bitwarden-WebDAV.crx
+            Bitwarden-WebDAV-unpacked.zip
           if-no-files-found: warn
 
   # 把两个平台的产物合并发布到 Releases（公开可下载、长期保留，不需要登录）
