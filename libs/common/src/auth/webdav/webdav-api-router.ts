@@ -579,6 +579,18 @@ async function tryHandleWebDavRequestInternal(
     return null;
   }
 
+  // Performance: resolveContext() awaits chrome.storage.local and JSON-parses the whole account
+  // map (including encrypted keys). Every fetch on every page goes through this router — icons,
+  // update checks, third-party traffic, the vault document GET — so calling it before the cheap
+  // URL check used to read localStorage for every single request. Pre-filter on the path segment
+  // first: Bitwarden api/identity calls always end in "/api/..." or "/identity/..." (optionally
+  // under a self-hosted base path such as /dav/bw). Requests without either segment can never be
+  // modelled by this router, so bail out without touching storage.
+  const pathSegments = url.pathname.split("/").filter((segment) => segment !== "");
+  if (!pathSegments.includes("api") && !pathSegments.includes("identity")) {
+    return null;
+  }
+
   const context = await resolveContext(request);
   if (context === null) {
     return null;
