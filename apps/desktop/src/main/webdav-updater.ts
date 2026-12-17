@@ -15,6 +15,7 @@ import {
   createReadStream,
   createWriteStream,
   existsSync,
+  mkdirSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -25,8 +26,9 @@ import type { IncomingHttpHeaders, IncomingMessage } from "http";
 import * as https from "https";
 import { tmpdir } from "os";
 import * as path from "path";
+import { pipeline } from "stream/promises";
 
-import { app, BrowserWindow, dialog } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Notification } from "electron";
 import log from "electron-log";
 
 import { isDev } from "../utils";
@@ -48,6 +50,47 @@ const SLOW_SPEED_BYTES_PER_SEC = 100 * 1024; // 100 KB/s 慢速阈值
 const SLOW_TICKS_BEFORE_SWITCH = 5; // 持续 5s 低于阈值则切换线路
 const IDLE_TICKS_BEFORE_SWITCH = 15; // 15s 无任何数据视为断线
 const MAX_REDIRECTS = 5;
+
+// 阶段 3：分片并行下载参数
+const CHUNK_COUNT = 6; // 默认分片数（4~8 之间）
+const MAX_CHUNK_RETRIES = 2; // 单个分片最大重试次数
+const UPDATE_TOTAL_TIMEOUT_MS = 30 * 60 * 1000; // 整个更新流程总超时（30 分钟），兜底防 checking 卡死
+const PROGRESS_THROTTLE_MS = 200; // 进度回调节流间隔
+const MIN_CHUNK_SIZE = 1024 * 1024; // 小于该大小的文件不分片，走单连接
+
+/** 主进程 → 渲染进程的下载进度负载。 */
+export interface WebDavUpdateProgress {
+  phase: "downloading" | "verifying" | "done" | "error" | "cancelled";
+  downloaded: number;
+  total: number;
+  percent: number;
+  speedBps: number;
+  route?: string;
+  message?: string;
+}
+
+/** 单个下载分片的任务描述。 */
+interface DownloadChunk {
+  index: number;
+  start: number;
+  end: number; // 闭区间字节偏移
+  chunkPath: string;
+  assignedPrefix: string; // 该分片使用的线路前缀
+}
+
+/** 分片下载结果。 */
+interface ChunkResult {
+  chunk: DownloadChunk;
+  ok: boolean;
+  error?: string;
+}
+
+/** 单次 HTTP Range 请求的参数（供分片/降级复用）。 */
+interface DownloadRange {
+  start: number;
+  end: number;
+  chunkPath: string;
+}
 
 interface WebDavVersionAsset {
   name: string;
@@ -100,6 +143,17 @@ const CANDIDATE_PREFIXES = [
 
 export class WebDavUpdater {
   private checking = false;
+  private cancelled = false;
+  private cancelListenerRegistered = false;
+
+  // 进度聚合与节流
+  private progressBytes = 0;
+  private progressWindowBytes = 0;
+  private progressWindowStart = 0;
+  private lastProgressSentAt = 0;
+
+  // 当前更新产生的临时文件（失败/取消时清理）
+  private tempPaths: string[] = [];
 
   /**
    * @param getWindow 用于把 dialog 挂到主窗口；返回 null 时 dialog 不带父窗口。
@@ -108,7 +162,20 @@ export class WebDavUpdater {
 
   /** 记录初始化；调度统一由 UpdaterMain 在 portable 分支委托给 checkForUpdate。 */
   init(): void {
+    this.registerCancelListener();
     this.logInfo("WebDAV 自动更新器已就绪");
+  }
+
+  /** 渲染进程可通过该 channel 取消正在进行的下载。 */
+  private registerCancelListener(): void {
+    if (this.cancelListenerRegistered) {
+      return;
+    }
+    this.cancelListenerRegistered = true;
+    ipcMain.on("webdavUpdateCancel", () => {
+      this.logInfo("收到取消下载请求");
+      this.cancelled = true;
+    });
   }
 
   /** 是否应在当前平台启用这套 portable 更新逻辑。 */
@@ -317,62 +384,200 @@ export class WebDavUpdater {
     }
   }
 
-  /** 下载 + 校验 + 替换 + 重启的完整流程。 */
+  /**
+   * 下载 + 校验 + 替换 + 重启的完整流程。
+   * 整个流程套一层总超时兜底：任何路径（含底层 Promise 永不 settle）都不会让 checking 永久为 true。
+   * 临时目录名基于 asset.name 的稳定 hash（而非 Date.now），使中断后 Range 续传真正生效。
+   */
   private async performUpdate(info: WebDavVersionInfo, asset: WebDavVersionAsset): Promise<void> {
+    const nameHash = createHash("sha256").update(asset.name).digest("hex").slice(0, 16);
+    const tempDir = path.join(tmpdir(), `bitwarden-webdav-${nameHash}`);
     try {
-      const targetUrl = this.buildDownloadUrl(asset.name);
-      const available = await this.probeRoutes(targetUrl);
-      this.logInfo(
-        available.length > 0
-          ? `线路探测结果: ${available.map((r) => `${r.id}=${r.throughputBytesPerSec}B/s`).join(", ")}`
-          : "线路探测无可用线路，尝试直连",
-      );
-
-      const routes: RouteProbeResult[] =
-        available.length > 0
-          ? available
-          : [
-              {
-                id: "direct",
-                prefix: "",
-                ok: false,
-                status: 0,
-                ttfbMs: -1,
-                throughputBytesPerSec: 0,
-                finalUrl: targetUrl,
-                reason: "探测均失败，强制直连尝试",
-              },
-            ];
-
-      const tempExe = path.join(
-        tmpdir(),
-        `bitwarden-webdav-${Date.now()}-${path.basename(asset.name)}`,
-      );
-
-      await this.downloadWithFailover(routes, targetUrl, tempExe, asset.size);
-      this.logInfo(`下载完成: ${tempExe}`);
-
-      const actualSha = await this.sha256File(tempExe);
-      const expectedSha = (asset.sha256 ?? "").trim().toLowerCase();
-      if (actualSha !== expectedSha) {
-        rmSync(tempExe, { force: true });
-        throw new Error(`SHA256 校验失败（期望 ${expectedSha}，实际 ${actualSha}），已删除下载文件`);
-      }
-      this.logInfo("SHA256 校验通过");
-
-      this.replaceAndRestart(tempExe);
+      mkdirSync(tempDir, { recursive: true });
     } catch (error) {
-      this.logError("更新失败", error);
-      dialog.showErrorBox(
-        "更新失败",
-        `自动更新未能完成：${this.errorMessage(error)}。当前版本未受影响。`,
+      this.logWarn(`创建临时目录失败: ${this.errorMessage(error)}`);
+    }
+    const tempExe = path.join(tempDir, path.basename(asset.name));
+
+    this.tempPaths = [tempDir];
+    this.progressBytes = 0;
+    this.progressWindowBytes = 0;
+    this.progressWindowStart = Date.now();
+    this.lastProgressSentAt = 0;
+    this.cancelled = false;
+
+    const versionText = info.versionName ? info.versionName : `build ${info.buildNumber}`;
+
+    try {
+      await this.runWithTimeout(this.doUpdate(asset, tempExe, versionText), UPDATE_TOTAL_TIMEOUT_MS);
+    } catch (error) {
+      if (this.cancelled) {
+        this.sendProgress(this.progressBytes, asset.size, "cancelled");
+        this.logInfo("更新已取消或超时，当前版本未受影响");
+      } else {
+        this.logError("更新失败", error);
+        this.sendProgress(this.progressBytes, asset.size, "error", this.errorMessage(error));
+        dialog.showErrorBox(
+          "更新失败",
+          `自动更新未能完成：${this.errorMessage(error)}。当前版本未受影响。`,
+        );
+      }
+      this.cleanupTempFiles();
+    }
+  }
+
+  /** 实际更新流程，被 performUpdate 的总超时包裹。 */
+  private async doUpdate(
+    asset: WebDavVersionAsset,
+    tempExe: string,
+    versionText: string,
+  ): Promise<void> {
+    const targetUrl = this.buildDownloadUrl(asset.name);
+    const available = await this.probeRoutes(targetUrl);
+    this.logInfo(
+      available.length > 0
+        ? `线路探测结果: ${available.map((r) => `${r.id}=${r.throughputBytesPerSec}B/s`).join(", ")}`
+        : "线路探测无可用线路，尝试直连",
+    );
+
+    const routes: RouteProbeResult[] =
+      available.length > 0
+        ? available
+        : [
+            {
+              id: "direct",
+              prefix: "",
+              ok: false,
+              status: 0,
+              ttfbMs: -1,
+              throughputBytesPerSec: 0,
+              finalUrl: targetUrl,
+              reason: "探测均失败，强制直连尝试",
+            },
+          ];
+
+    await this.downloadWithFailover(routes, targetUrl, tempExe, asset.size);
+    if (this.cancelled) {
+      throw new Error("下载已取消");
+    }
+    this.logInfo(`下载完成: ${tempExe}`);
+
+    this.sendProgress(asset.size, asset.size, "verifying");
+    const actualSha = await this.sha256File(tempExe);
+    const expectedSha = (asset.sha256 ?? "").trim().toLowerCase();
+    if (actualSha !== expectedSha) {
+      rmSync(tempExe, { force: true });
+      throw new Error(`SHA256 校验失败（期望 ${expectedSha}，实际 ${actualSha}），已删除下载文件`);
+    }
+    this.logInfo("SHA256 校验通过");
+
+    this.sendProgress(asset.size, asset.size, "done");
+    this.notifyDownloadComplete(versionText);
+    this.replaceAndRestart(tempExe);
+  }
+
+  /** 给 promise 套总超时；超时时置 cancelled 以中止底层下载，并保证 promise 一定 settle。 */
+  private runWithTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.cancelled = true;
+        reject(new Error(`更新超时（${ms}ms）`));
+      }, ms);
+      promise.then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
       );
+    });
+  }
+
+  /** 下载完成时用系统通知提示（下载在主进程常驻，UI 最小化也能收到）。 */
+  private notifyDownloadComplete(versionText: string): void {
+    try {
+      if (Notification.isSupported()) {
+        new Notification({
+          title: "更新已下载",
+          body: `${versionText} 已下载完成并通过校验，即将重启完成安装。`,
+        }).show();
+      }
+    } catch (error) {
+      this.logWarn(`发送下载完成通知失败: ${this.errorMessage(error)}`);
+    }
+  }
+
+  /** 失败/取消时清理本次更新产生的临时目录与分片文件。 */
+  private cleanupTempFiles(): void {
+    for (const p of this.tempPaths) {
+      try {
+        rmSync(p, { force: true, recursive: true });
+      } catch (error) {
+        this.logWarn(`清理临时文件失败 ${p}: ${this.errorMessage(error)}`);
+      }
+    }
+    this.tempPaths = [];
+  }
+
+  /** 累加下载字节并节流上报进度到渲染进程 + 更新任务栏进度条。 */
+  private addProgress(bytes: number, total: number): void {
+    this.progressBytes += bytes;
+    this.sendProgress(this.progressBytes, total, "downloading");
+  }
+
+  /**
+   * 主进程 → 渲染进程进度上报：webContents.send("webdavUpdateProgress", payload)。
+   * 200ms 节流；下载中用 setProgressBar(percent/100)，完成/失败/取消用 setProgressBar(-1)。
+   * 所有 UI 操作都 try/catch，绝不因窗口销毁等击穿主进程。
+   */
+  private sendProgress(
+    downloaded: number,
+    total: number,
+    phase: WebDavUpdateProgress["phase"],
+    message?: string,
+  ): void {
+    const now = Date.now();
+    const percent = total > 0 ? Math.min(100, Math.round((downloaded * 100) / total)) : 0;
+
+    if (phase === "downloading" && now - this.lastProgressSentAt < PROGRESS_THROTTLE_MS) {
+      return;
+    }
+    this.lastProgressSentAt = now;
+
+    let speedBps = 0;
+    const windowMs = now - this.progressWindowStart;
+    if (windowMs >= PROGRESS_THROTTLE_MS && downloaded >= this.progressWindowBytes) {
+      speedBps = Math.round(((downloaded - this.progressWindowBytes) * 1000) / windowMs);
+      this.progressWindowBytes = downloaded;
+      this.progressWindowStart = now;
+    }
+
+    const payload: WebDavUpdateProgress = {
+      phase,
+      downloaded,
+      total,
+      percent,
+      speedBps,
+      message,
+    };
+    try {
+      const win = this.getWindow();
+      win?.webContents.send("webdavUpdateProgress", payload);
+      if (win != null && !win.isDestroyed()) {
+        win.setProgressBar(phase === "downloading" ? percent / 100 : -1);
+      }
+    } catch (error) {
+      // 窗口可能已关闭；进度上报失败不应影响下载本身
+      this.logWarn(`上报下载进度失败: ${this.errorMessage(error)}`);
     }
   }
 
   /**
-   * 逐线路下载，写入临时文件并支持 Range 续传。
-   * 实时速度 <100KB/s 持续 5s 或连接中断时切换下一条线路续传。
+   * 下载调度器：按测速把分片分配到线路，Promise.allSettled 并发下载；
+   * 小文件（<1MB）或不支持 Range 时降级为单连接。任何失败都不击穿主进程。
    */
   private async downloadWithFailover(
     routes: RouteProbeResult[],
@@ -380,55 +585,192 @@ export class WebDavUpdater {
     destPath: string,
     expectedSize: number,
   ): Promise<void> {
-    let lastError: unknown = null;
-    for (const route of routes) {
-      try {
-        this.logInfo(`尝试线路 ${route.id} 下载`);
-        const completed = await this.downloadFromRoute(route.prefix + targetUrl, destPath, expectedSize);
-        if (completed) {
-          return;
+    // 单连接兜底：优先用探测最快线路，逐线路切换
+    const downloadSingle = async () => {
+      let lastError: unknown = null;
+      for (const route of routes) {
+        if (this.cancelled) {
+          throw new Error("下载已取消");
         }
-        this.logWarn(`线路 ${route.id} 未完成，切换下一条`);
-      } catch (error) {
-        lastError = error;
-        this.logWarn(`线路 ${route.id} 下载异常: ${this.errorMessage(error)}`);
+        try {
+          this.logInfo(`单连接下载，线路 ${route.id}`);
+          this.progressBytes = 0; // 切换线路时进度从零重新累计
+          const completed = await this.downloadRange(route.prefix + targetUrl, {
+            start: 0,
+            end: expectedSize > 0 ? expectedSize - 1 : -1,
+            chunkPath: destPath,
+          }, expectedSize, false, route.id);
+          if (completed) {
+            return;
+          }
+          this.logWarn(`线路 ${route.id} 未完成，切换下一条`);
+        } catch (error) {
+          lastError = error;
+          this.logWarn(`线路 ${route.id} 下载异常: ${this.errorMessage(error)}`);
+        }
       }
+      throw lastError ?? new Error("所有线路均下载失败");
+    };
+
+    // 文件过小、大小未知、或只有一条线路 → 直接单连接
+    if (expectedSize <= 0 || expectedSize < MIN_CHUNK_SIZE || routes.length < 2) {
+      await downloadSingle();
+      return;
     }
-    throw lastError ?? new Error("所有线路均下载失败");
+
+    const chunkCount = Math.min(CHUNK_COUNT, routes.length * 2);
+    const chunkSize = Math.ceil(expectedSize / chunkCount);
+    const sorted = [...routes].sort((a, b) => b.throughputBytesPerSec - a.throughputBytesPerSec);
+
+    const chunks: DownloadChunk[] = [];
+    for (let index = 0; index < chunkCount; index++) {
+      const start = index * chunkSize;
+      const end = Math.min(expectedSize - 1, start + chunkSize - 1);
+      if (start > end) {
+        break;
+      }
+      // 轮转分配线路：快线路优先承担更多分片
+      const route = sorted[index % sorted.length];
+      chunks.push({
+        index,
+        start,
+        end,
+        chunkPath: `${destPath}.part${index}`,
+        assignedPrefix: route.prefix,
+      });
+    }
+    if (chunks.length === 0 || chunks[chunks.length - 1].end < expectedSize - 1) {
+      // 覆盖不完整，降级单连接
+      await downloadSingle();
+      return;
+    }
+
+    this.tempPaths.push(...chunks.map((c) => c.chunkPath));
+    this.logInfo(`分片并行下载：${chunks.length} 段 / ${routes.length} 条线路`);
+
+    // 记录每个分片已下载字节，用于进度聚合与失败续传
+    const chunkDownloaded = new Map<number, number>();
+    const updateAggregateProgress = () => {
+      let total = 0;
+      for (const bytes of chunkDownloaded.values()) {
+        total += bytes;
+      }
+      this.addProgress(total - this.progressBytes, expectedSize);
+    };
+
+    const runChunk = async (chunk: DownloadChunk): Promise<ChunkResult> => {
+      // 若上一次失败已产生部分分片，则从 existing 处续传
+      for (let attempt = 0; attempt <= MAX_CHUNK_RETRIES; attempt++) {
+        if (this.cancelled) {
+          return { chunk, ok: false, error: "下载已取消" };
+        }
+        try {
+          let existing = 0;
+          try {
+            existing = existsSync(chunk.chunkPath) ? statSync(chunk.chunkPath).size : 0;
+          } catch {
+            existing = 0;
+          }
+          if (existing >= chunk.end - chunk.start + 1) {
+            chunkDownloaded.set(chunk.index, chunk.end - chunk.start + 1);
+            updateAggregateProgress();
+            return { chunk, ok: true };
+          }
+          const completed = await this.downloadRange(
+            chunk.assignedPrefix + targetUrl,
+            { start: chunk.start + existing, end: chunk.end, chunkPath: chunk.chunkPath },
+            chunk.end - chunk.start + 1,
+            existing > 0,
+            `分片${chunk.index}/${chunk.assignedPrefix || "direct"}`,
+            (bytes) => {
+              chunkDownloaded.set(chunk.index, existing + bytes);
+              updateAggregateProgress();
+            },
+            existing,
+          );
+          if (completed) {
+            return { chunk, ok: true };
+          }
+          // completed=false：低速/断线切换线路重试该段
+          const next = routes[(chunk.index + attempt + 1) % routes.length];
+          chunk.assignedPrefix = next.prefix;
+          this.logWarn(`分片 ${chunk.index} 切换线路重试（第 ${attempt + 1} 次）`);
+        } catch (error) {
+          if (attempt === MAX_CHUNK_RETRIES) {
+            return { chunk, ok: false, error: this.errorMessage(error) };
+          }
+        }
+      }
+      return { chunk, ok: false, error: "分片重试次数已用尽" };
+    };
+
+    const results = await Promise.allSettled(chunks.map((chunk) => runChunk(chunk)));
+    if (this.cancelled) {
+      throw new Error("下载已取消");
+    }
+
+    const failed = results.filter(
+      (r) => r.status === "rejected" || (r.status === "fulfilled" && !r.value.ok),
+    );
+    if (failed.length > 0) {
+      const detail = failed
+        .map((r) => (r.status === "fulfilled" ? r.value.error : String(r.reason)))
+        .filter(Boolean)
+        .join("; ");
+      throw new Error(`${failed.length} 个分片下载失败：${detail || "未知原因"}`);
+    }
+
+    // 流式拼接所有分片到目标文件，再整体做 SHA256 校验
+    await this.assembleChunks(chunks, destPath);
   }
 
-  /** 单线路下载：返回 true 表示文件已完整下载。 */
-  private downloadFromRoute(url: string, destPath: string, expectedSize: number): Promise<boolean> {
+  /** 把已下载分片按顺序流式拼接成目标文件。 */
+  private async assembleChunks(chunks: DownloadChunk[], destPath: string): Promise<void> {
+    const output = createWriteStream(destPath, { flags: "w" });
+    try {
+      for (const chunk of chunks) {
+        await pipeline(createReadStream(chunk.chunkPath), output, { end: false });
+      }
+      output.end();
+      await new Promise<void>((resolve, reject) => {
+        output.on("finish", resolve);
+        output.on("error", reject);
+      });
+      this.logInfo(`分片拼接完成: ${destPath}`);
+    } catch (error) {
+      output.destroy();
+      throw error;
+    }
+  }
+
+  /**
+   * 单段下载：支持整个文件或一个 Range 分片。
+   *  - range 非空时要求 206（200 视为服务器忽略 Range，回退从头写）；
+   *  - writeStream 始终注册 error 监听（修复未捕获异常闪退）；
+   *  - finish/fail 用 writeStream.destroy() 收尾，resolve 在写入 flush 完成后进行（修复卡死且不损坏数据）；
+   *  - 监听 res close/aborted，低速/空闲主动放弃触发线路切换。
+   */
+  private downloadRange(
+    url: string,
+    range: { start: number; end: number; chunkPath: string },
+    expectedBytes: number,
+    append: boolean,
+    routeName: string,
+    onBytes?: (downloaded: number) => void,
+    existingInChunk = 0,
+  ): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
-      let existing = 0;
-      try {
-        existing = existsSync(destPath) ? statSync(destPath).size : 0;
-      } catch {
-        existing = 0;
-      }
-      if (expectedSize > 0 && existing >= expectedSize) {
-        resolve(true);
-        return;
-      }
-
-      const headers: Record<string, string> = existing > 0 ? { Range: `bytes=${existing}-` } : {};
-
       let settled = false;
       let writeStream: WriteStream | null = null;
       let response: IncomingMessage | null = null;
       let monitor: ReturnType<typeof setInterval> | null = null;
-      let downloaded = existing;
-      let lastTickBytes = existing;
+      let downloaded = 0; // 本次请求实际写入的字节数
+      let lastTickBytes = 0;
       let slowTicks = 0;
       let idleTicks = 0;
 
-      const closeStream = (cb?: () => void) => {
-        if (writeStream != null && !writeStream.destroyed && !writeStream.writableEnded) {
-          writeStream.end(cb);
-        } else if (cb != null) {
-          cb();
-        }
-      };
+      const headers: Record<string, string> =
+        range.end >= range.start ? { Range: `bytes=${range.start}-${range.end}` } : {};
 
       const finish = (ok: boolean) => {
         if (settled) {
@@ -438,19 +780,41 @@ export class WebDavUpdater {
         if (monitor != null) {
           clearInterval(monitor);
         }
-        if (response != null && !response.destroyed) {
-          response.destroy();
-        }
         if (ok) {
-          closeStream(() => resolve(true));
+          // 成功：等待写入流 flush 完成后再 resolve，确保上层 SHA256 校验读到完整文件。
+          // 用 once("finish") + 短超时兜底：正常路径靠 finish，异常路径靠超时避免 Promise 永不 settle。
+          if (writeStream != null && !writeStream.destroyed && !writeStream.writableEnded) {
+            const ws = writeStream;
+            let flushed = false;
+            const complete = (success: boolean) => {
+              if (flushed) {
+                return;
+              }
+              flushed = true;
+              clearTimeout(timer);
+              resolve(success);
+            };
+            const timer = setTimeout(() => complete(true), 3000); // 兜底：避免 finish 丢失导致卡死
+            ws.once("finish", () => complete(true));
+            ws.once("error", () => complete(false));
+            ws.end();
+          } else {
+            resolve(true);
+          }
         } else {
-          closeStream();
+          // 失败：中断连接并直接 destroy 写流，不等 finish
+          if (response != null && !response.destroyed) {
+            response.destroy();
+          }
+          if (writeStream != null && !writeStream.destroyed) {
+            writeStream.destroy();
+          }
           resolve(false);
         }
       };
 
       const fail = (reason: string) => {
-        this.logWarn(`下载中断（${reason}），已下载 ${downloaded}/${expectedSize}`);
+        this.logWarn(`下载中断（${reason}），${routeName} 已下载 ${downloaded}/${expectedBytes}`);
         finish(false);
       };
 
@@ -462,18 +826,28 @@ export class WebDavUpdater {
           }
           response = res;
 
-          if (statusCode !== 200 && statusCode !== 206) {
+          const isRangeRequest = headers.Range != null;
+          if (isRangeRequest && statusCode !== 206 && statusCode !== 200) {
+            fail(`Range 请求返回 HTTP ${statusCode}`);
+            return;
+          }
+          if (!isRangeRequest && statusCode !== 200) {
             fail(`HTTP ${statusCode}`);
             return;
           }
 
           // 服务器忽略 Range（返回 200）时从头覆盖；206 才续传。
-          const append = statusCode === 206 && existing > 0;
-          if (!append) {
+          const useAppend = append && statusCode === 206;
+          if (!useAppend) {
+            // 从头写入：段内已存在字节作废，进度从零开始
+            existingInChunk = 0;
             downloaded = 0;
-            lastTickBytes = 0;
           }
-          writeStream = createWriteStream(destPath, { flags: append ? "a" : "w" });
+          lastTickBytes = downloaded;
+          writeStream = createWriteStream(range.chunkPath, { flags: useAppend ? "a" : "w" });
+
+          // 关键修复：writeStream 的 error 事件必须被监听，否则 ENOSPC/EACCES 击穿主进程
+          writeStream.on("error", (error) => fail(`写入失败: ${this.errorMessage(error)}`));
 
           monitor = setInterval(() => {
             const delta = downloaded - lastTickBytes;
@@ -500,11 +874,19 @@ export class WebDavUpdater {
               return;
             }
             downloaded += chunk.length;
-            if (!writeStream!.write(chunk)) {
+            if (writeStream != null && !writeStream.write(chunk)) {
               res.pause();
-              writeStream!.once("drain", () => res.resume());
+              writeStream.once("drain", () => res.resume());
             }
-            if (expectedSize > 0 && downloaded >= expectedSize) {
+            const totalInChunk = existingInChunk + downloaded;
+            if (onBytes != null) {
+              onBytes(totalInChunk);
+            } else {
+              // 单连接：直接把绝对进度上报（progressBytes 初始为 0）
+              this.progressBytes = totalInChunk;
+              this.sendProgress(this.progressBytes, expectedBytes, "downloading");
+            }
+            if (expectedBytes > 0 && totalInChunk >= expectedBytes) {
               finish(true);
             }
           });
@@ -512,13 +894,20 @@ export class WebDavUpdater {
             if (settled) {
               return;
             }
-            if (expectedSize > 0 && downloaded < expectedSize) {
+            if (expectedBytes > 0 && existingInChunk + downloaded < expectedBytes) {
               fail("连接提前结束，文件未下载完整");
             } else {
               finish(true);
             }
           });
           res.on("error", (error) => fail(this.errorMessage(error)));
+          // 关键修复：监听 close/aborted，连接被对端中断时主动收尾，避免 Promise 永不 settle
+          res.on("aborted", () => fail("连接被对端中断"));
+          res.on("close", () => {
+            if (!settled && (response?.complete ?? false) === false) {
+              fail("连接在传输完成前关闭");
+            }
+          });
         },
         (error) => fail(this.errorMessage(error)),
       );

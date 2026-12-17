@@ -1,0 +1,46 @@
+<bit-simple-dialog>
+  <span bitDialogTitle>{{ "webdavUpdateProgressTitle" | i18n }}</span>
+  <span bitDialogContent>
+    @switch (progress().phase) {
+      @case ("downloading") {
+        <p>{{ "webdavUpdateDownloading" | i18n }}</p>
+      }
+      @case ("verifying") {
+        <p>{{ "webdavUpdateVerifying" | i18n }}</p>
+      }
+      @case ("done") {
+        <p>{{ "webdavUpdateDone" | i18n }}</p>
+      }
+      @case ("error") {
+        <p>{{ "webdavUpdateFailed" | i18n: progress().message ?? "" }}</p>
+      }
+      @case ("cancelled") {
+        <p>{{ "webdavUpdateCancelled" | i18n }}</p>
+      }
+    }
+
+    @if (progress().phase === "downloading") {
+      <bit-progress-bar
+        [value]="progress().percent"
+        [accessibleName]="'webdavUpdateProgressTitle'"
+      />
+      <p class="tw-mt-2 tw-text-sm">
+        {{ progress().percent }}% &middot; {{ progress().downloaded }} / {{ progress().total }}
+        @if (progress().speedBps > 0) {
+          &middot; {{ speedText }}
+        }
+      </p>
+    }
+  </span>
+  <ng-container bitDialogFooter>
+    @if (isFinished) {
+      <button bitButton type="button" buttonType="primary" [bitDialogClose]="true">
+        {{ "close" | i18n }}
+      </button>
+    } @else {
+      <button bitButton type="button" buttonType="secondary" (click)="cancel()">
+        {{ "cancel" | i18n }}
+      </button>
+    }
+  </ng-container>
+</bit-simple-dialog>

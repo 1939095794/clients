@@ -153,6 +153,28 @@ export default {
     return () => ipcRenderer.removeListener("systemThemeUpdated", wrapper);
   },
 
+  /**
+   * WebDAV portable 更新下载进度（主进程 → 渲染进程）。
+   * payload 结构与 main/webdav-updater.ts 的 WebDavUpdateProgress 保持一致。
+   */
+  onWebdavUpdateProgress: (
+    callback: (progress: {
+      phase: "downloading" | "verifying" | "done" | "error" | "cancelled";
+      downloaded: number;
+      total: number;
+      percent: number;
+      speedBps: number;
+      route?: string;
+      message?: string;
+    }) => void,
+  ): (() => void) => {
+    const wrapper = (_event: IpcRendererEvent, progress: Parameters<typeof callback>[0]) =>
+      callback(progress);
+    ipcRenderer.on("webdavUpdateProgress", wrapper);
+    return () => ipcRenderer.removeListener("webdavUpdateProgress", wrapper);
+  },
+  cancelWebdavUpdate: (): void => ipcRenderer.send("webdavUpdateCancel"),
+
   isWindowVisible: (): Promise<boolean> => ipcRenderer.invoke("windowVisible"),
 
   getLanguageFile: (formattedLocale: string): Promise<object> =>

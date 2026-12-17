@@ -35,6 +35,7 @@ import { VersionService } from "../../platform/services/version.service";
 import { NativeMessagingService } from "../../services/native-messaging.service";
 
 import { UpdateRestartService } from "./update-restart.service";
+import { WebdavUpdateProgressService } from "./webdav-update-progress.service";
 
 @Injectable()
 export class InitService {
@@ -67,6 +68,7 @@ export class InitService {
     private readonly migrationRunner: MigrationRunner,
     private serverCommunicationConfigService: ServerCommunicationConfigService,
     private updateRestartService: UpdateRestartService,
+    private webdavUpdateProgressService: WebdavUpdateProgressService,
     private logService: LogService,
     private automationDriver: AutomationDriver,
   ) {}
@@ -114,6 +116,7 @@ export class InitService {
 
       this.versionService.init();
       this.updateRestartService.init();
+      this.webdavUpdateProgressService.init();
 
       const containerService = new ContainerService(
         this.keyService,

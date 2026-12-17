@@ -1,4 +1,22 @@
 {
+  "webdavUpdateProgressTitle": {
+    "message": "Update download"
+  },
+  "webdavUpdateDownloading": {
+    "message": "Downloading update..."
+  },
+  "webdavUpdateVerifying": {
+    "message": "Verifying the downloaded file..."
+  },
+  "webdavUpdateDone": {
+    "message": "Download complete. The app will restart to install the update."
+  },
+  "webdavUpdateFailed": {
+    "message": "The update failed: {0}"
+  },
+  "webdavUpdateCancelled": {
+    "message": "The download was cancelled. Your current version is unchanged."
+  },
   "appLogoLabel": {
     "message": "Bitwarden logo"
   },
